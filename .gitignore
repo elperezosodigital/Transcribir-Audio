@@ -1,0 +1,5 @@
+salida/
+audios/
+__pycache__/
+*.pyc
+.env
