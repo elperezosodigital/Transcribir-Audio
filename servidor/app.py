@@ -6,6 +6,7 @@ import logging
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -75,7 +76,24 @@ def audio(id_: int):
     ruta = _reunion(id_)["archivo_audio"]
     if not ruta or not Path(ruta).exists():
         raise HTTPException(404, "El audio no está en el server")
-    return FileResponse(ruta)
+    return FileResponse(_para_iphone(Path(ruta)), media_type="audio/mp4")
+
+
+def _para_iphone(ruta: Path) -> Path:
+    """El iPhone no reproduce OGG/Opus: se convierte una vez a M4A (AAC) y se guarda al lado."""
+    if ruta.suffix.lower() == ".m4a":
+        return ruta
+    destino = ruta.with_name(ruta.name + ".m4a")
+    if not destino.exists():
+        temporal = destino.with_name(destino.stem + ".tmp.m4a")
+        proc = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(ruta), "-vn", "-ac", "1", "-c:a", "aac", "-b:a", "64k", str(temporal)],
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            raise HTTPException(500, "No se pudo convertir el audio")
+        temporal.replace(destino)
+    return destino
 
 
 @app.post("/api/reuniones", dependencies=[Depends(autorizar)], status_code=201)

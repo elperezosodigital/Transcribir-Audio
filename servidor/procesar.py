@@ -42,6 +42,12 @@ def buscar_en_carpeta() -> None:
         db.crear("celular", f"archivo:{ruta}", ruta.stem, None, None, str(ruta))
 
 
+def _borrada(id_: int) -> bool:
+    """Si la borraron desde la app mientras se procesaba, no hay que revivirla."""
+    datos = db.obtener(id_)
+    return not datos or datos["estado"] == "borrada"
+
+
 def procesar(fila) -> None:
     id_ = fila["id"]
     estado["trabajando_en"] = fila["titulo"]
@@ -56,13 +62,17 @@ def procesar(fila) -> None:
         db.actualizar(id_, estado="transcribiendo", error=None)
         inicio = time.time()
         segmentos, idioma, duracion = transcribir(Path(audio))
+        if _borrada(id_):
+            return
         db.actualizar(id_, segmentos=segmentos, idioma=idioma, duracion_seg=int(duracion),
                       estado="resumiendo" if config.RESUMEN_ACTIVO else "listo")
         log.info("Transcrita %s en %.0f s", fila["titulo"], time.time() - inicio)
 
         if config.RESUMEN_ACTIVO and segmentos:
             if resumen.disponible():
-                db.actualizar(id_, resumen=resumen.resumir(segmentos), estado="listo")
+                texto = resumen.resumir(segmentos)
+                if not _borrada(id_):
+                    db.actualizar(id_, resumen=texto, estado="listo")
             else:
                 db.actualizar(id_, estado="listo", error=f"Sin resumen: Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
         else:

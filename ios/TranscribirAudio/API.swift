@@ -1,0 +1,127 @@
+import Foundation
+
+enum ErrorAPI: LocalizedError {
+    case sinConfigurar
+    case claveIncorrecta
+    case servidor(Int, String)
+
+    var errorDescription: String? {
+        switch self {
+        case .sinConfigurar: "Falta configurar la dirección del server y la clave."
+        case .claveIncorrecta: "La clave no es correcta."
+        case let .servidor(codigo, detalle): "El server respondió \(codigo): \(detalle)"
+        }
+    }
+}
+
+struct API {
+    let base: URL
+    let clave: String
+
+    init(ajustes: Ajustes) throws {
+        guard let url = URL(string: ajustes.direccion.trimmingCharacters(in: .whitespaces)),
+              url.scheme != nil, !ajustes.clave.isEmpty
+        else { throw ErrorAPI.sinConfigurar }
+        base = url
+        clave = ajustes.clave
+    }
+
+    private func pedido(_ ruta: String, metodo: String = "GET", consulta: [URLQueryItem] = []) -> URLRequest {
+        var componentes = URLComponents(url: base.appending(path: ruta), resolvingAgainstBaseURL: false)!
+        if !consulta.isEmpty { componentes.queryItems = consulta }
+        var p = URLRequest(url: componentes.url!)
+        p.httpMethod = metodo
+        p.setValue("Bearer \(clave)", forHTTPHeaderField: "Authorization")
+        p.timeoutInterval = 30
+        return p
+    }
+
+    private func enviar(_ p: URLRequest) async throws -> Data {
+        let (datos, respuesta) = try await URLSession.shared.data(for: p)
+        let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
+        if codigo == 401 { throw ErrorAPI.claveIncorrecta }
+        guard (200 ..< 300).contains(codigo) else {
+            throw ErrorAPI.servidor(codigo, String(data: datos, encoding: .utf8) ?? "")
+        }
+        return datos
+    }
+
+    private func json<T: Decodable>(_ p: URLRequest) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await enviar(p))
+    }
+
+    func reuniones(buscar: String? = nil) async throws -> [ResumenReunion] {
+        let consulta = (buscar?.isEmpty == false) ? [URLQueryItem(name: "buscar", value: buscar)] : []
+        return try await json(pedido("api/reuniones", consulta: consulta))
+    }
+
+    func reunion(_ id: Int) async throws -> Reunion {
+        try await json(pedido("api/reuniones/\(id)"))
+    }
+
+    func estado() async throws -> EstadoServidor {
+        try await json(pedido("api/estado"))
+    }
+
+    func textoCompleto(_ id: Int) async throws -> String {
+        String(decoding: try await enviar(pedido("api/reuniones/\(id)/texto")), as: UTF8.self)
+    }
+
+    /// Baja el audio a un archivo temporal para reproducirlo.
+    func bajarAudio(_ id: Int) async throws -> URL {
+        var p = pedido("api/reuniones/\(id)/audio")
+        p.timeoutInterval = 600
+        let (temporal, respuesta) = try await URLSession.shared.download(for: p)
+        let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200 ..< 300).contains(codigo) else { throw ErrorAPI.servidor(codigo, "no se pudo bajar el audio") }
+        let tipo = (respuesta as? HTTPURLResponse)?.mimeType ?? ""
+        let extension_ = tipo.contains("mp4") || tipo.contains("m4a") ? "m4a" : tipo.contains("wav") ? "wav" : tipo.contains("mpeg") ? "mp3" : "audio"
+        let destino = FileManager.default.temporaryDirectory.appending(path: "reunion-\(id).\(extension_)")
+        try? FileManager.default.removeItem(at: destino)
+        try FileManager.default.moveItem(at: temporal, to: destino)
+        return destino
+    }
+
+    func subir(archivo: URL, titulo: String?) async throws {
+        let limite = "Limite-\(UUID().uuidString)"
+        var p = pedido("api/reuniones", metodo: "POST")
+        p.timeoutInterval = 600
+        p.setValue("multipart/form-data; boundary=\(limite)", forHTTPHeaderField: "Content-Type")
+
+        var cuerpo = Data()
+        func agregar(_ s: String) { cuerpo.append(Data(s.utf8)) }
+        if let titulo, !titulo.isEmpty {
+            agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"titulo\"\r\n\r\n\(titulo)\r\n")
+        }
+        agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"\(archivo.lastPathComponent)\"\r\n")
+        agregar("Content-Type: application/octet-stream\r\n\r\n")
+        cuerpo.append(try Data(contentsOf: archivo))
+        agregar("\r\n--\(limite)--\r\n")
+
+        let (datos, respuesta) = try await URLSession.shared.upload(for: p, from: cuerpo)
+        let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
+        if codigo == 401 { throw ErrorAPI.claveIncorrecta }
+        guard (200 ..< 300).contains(codigo) else {
+            throw ErrorAPI.servidor(codigo, String(data: datos, encoding: .utf8) ?? "")
+        }
+    }
+
+    func renombrar(_ id: Int, titulo: String) async throws {
+        var p = pedido("api/reuniones/\(id)", metodo: "PATCH")
+        p.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        p.httpBody = try JSONEncoder().encode(["titulo": titulo])
+        _ = try await enviar(p)
+    }
+
+    func reprocesar(_ id: Int) async throws {
+        _ = try await enviar(pedido("api/reuniones/\(id)/reprocesar", metodo: "POST"))
+    }
+
+    func borrar(_ id: Int) async throws {
+        _ = try await enviar(pedido("api/reuniones/\(id)", metodo: "DELETE"))
+    }
+
+    func revisarAhora() async throws {
+        _ = try await enviar(pedido("api/revisar", metodo: "POST"))
+    }
+}

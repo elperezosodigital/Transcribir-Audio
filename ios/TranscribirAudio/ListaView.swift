@@ -1,0 +1,197 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ListaView: View {
+    @Environment(Ajustes.self) private var ajustes
+    @State private var reuniones: [ResumenReunion] = []
+    @State private var buscar = ""
+    @State private var error: String?
+    @State private var cargando = false
+    @State private var mostrarAjustes = false
+    @State private var mostrarGrabadora = false
+    @State private var elegirArchivo = false
+    @State private var subiendo = false
+    @State private var renombrando: ResumenReunion?
+    @State private var nuevoTitulo = ""
+
+    private var hayTrabajo: Bool { reuniones.contains { $0.estado.enProceso } }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if !ajustes.configurado {
+                    ContentUnavailableView {
+                        Label("Configurá tu server", systemImage: "server.rack")
+                    } description: {
+                        Text("Poné la dirección del server y la clave para ver tus reuniones.")
+                    } actions: {
+                        Button("Abrir ajustes") { mostrarAjustes = true }.buttonStyle(.borderedProminent)
+                    }
+                } else if reuniones.isEmpty && !cargando {
+                    ContentUnavailableView(
+                        buscar.isEmpty ? "Todavía no hay reuniones" : "Sin resultados",
+                        systemImage: buscar.isEmpty ? "waveform" : "magnifyingglass",
+                        description: Text(error ?? (buscar.isEmpty ? "Cuando grabes con Plaud van a aparecer acá solas." : ""))
+                    )
+                } else {
+                    lista
+                }
+            }
+            .navigationTitle("Reuniones")
+            .navigationDestination(for: ResumenReunion.self) { r in
+                DetalleView(id: r.id, tituloInicial: r.titulo)
+            }
+            .searchable(text: $buscar, prompt: "Buscar en títulos, textos y resúmenes")
+            .refreshable { await cargar(revisarPlaud: true) }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { mostrarAjustes = true } label: { Image(systemName: "gearshape") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { mostrarGrabadora = true } label: { Label("Grabar con el iPhone", systemImage: "mic") }
+                        Button { elegirArchivo = true } label: { Label("Subir un audio", systemImage: "square.and.arrow.up") }
+                    } label: {
+                        if subiendo { ProgressView() } else { Image(systemName: "plus") }
+                    }
+                    .disabled(!ajustes.configurado || subiendo)
+                }
+            }
+            .sheet(isPresented: $mostrarAjustes, onDismiss: { Task { await cargar() } }) { AjustesView() }
+            .sheet(isPresented: $mostrarGrabadora) {
+                GrabadoraView { archivo, titulo in
+                    Task { await subir(archivo, titulo: titulo) }
+                }
+            }
+            .fileImporter(isPresented: $elegirArchivo, allowedContentTypes: [.audio, .mpeg4Movie, .movie]) { resultado in
+                if case let .success(url) = resultado { Task { await subirElegido(url) } }
+            }
+            .alert("Cambiar título", isPresented: Binding(get: { renombrando != nil }, set: { if !$0 { renombrando = nil } })) {
+                TextField("Título", text: $nuevoTitulo)
+                Button("Guardar") { if let r = renombrando { Task { await renombrar(r) } } }
+                Button("Cancelar", role: .cancel) {}
+            }
+            .task(id: buscar) {
+                try? await Task.sleep(for: .milliseconds(300))
+                await cargar()
+            }
+            .task(id: hayTrabajo) {
+                // Mientras el server está trabajando, refresca cada 15 segundos
+                while hayTrabajo && !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(15))
+                    await cargar()
+                }
+            }
+        }
+    }
+
+    private var lista: some View {
+        List {
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.red)
+            }
+            ForEach(reuniones) { r in
+                NavigationLink(value: r) { FilaReunion(reunion: r) }
+                    .swipeActions {
+                        Button(role: .destructive) { Task { await borrar(r) } } label: { Label("Borrar", systemImage: "trash") }
+                        Button { nuevoTitulo = r.titulo; renombrando = r } label: { Label("Título", systemImage: "pencil") }
+                    }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    private func cargar(revisarPlaud: Bool = false) async {
+        guard ajustes.configurado else { return }
+        cargando = true
+        defer { cargando = false }
+        do {
+            let api = try API(ajustes: ajustes)
+            if revisarPlaud { try? await api.revisarAhora() }
+            reuniones = try await api.reuniones(buscar: buscar)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func subirElegido(_ url: URL) async {
+        let acceso = url.startAccessingSecurityScopedResource()
+        defer { if acceso { url.stopAccessingSecurityScopedResource() } }
+        await subir(url, titulo: url.deletingPathExtension().lastPathComponent)
+    }
+
+    private func subir(_ archivo: URL, titulo: String?) async {
+        subiendo = true
+        defer { subiendo = false }
+        do {
+            try await API(ajustes: ajustes).subir(archivo: archivo, titulo: titulo)
+            await cargar()
+        } catch {
+            self.error = "No se pudo subir: \(error.localizedDescription)"
+        }
+    }
+
+    private func renombrar(_ r: ResumenReunion) async {
+        do {
+            try await API(ajustes: ajustes).renombrar(r.id, titulo: nuevoTitulo)
+            await cargar()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func borrar(_ r: ResumenReunion) async {
+        do {
+            try await API(ajustes: ajustes).borrar(r.id)
+            reuniones.removeAll { $0.id == r.id }
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct FilaReunion: View {
+    let reunion: ResumenReunion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Image(systemName: reunion.origen == "plaud" ? "waveform.circle" : "iphone")
+                    .foregroundStyle(.secondary)
+                Text(reunion.titulo).font(.headline).lineLimit(2)
+            }
+            HStack(spacing: 8) {
+                Text(Formato.fechaLegible(reunion.grabadaEn ?? reunion.actualizadaEn))
+                if !Formato.duracion(reunion.duracionSeg).isEmpty {
+                    Text("·")
+                    Text(Formato.duracion(reunion.duracionSeg))
+                }
+                Spacer()
+                EtiquetaEstado(estado: reunion.estado)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let vista = reunion.vistaPrevia, !vista.isEmpty {
+                Text(vista.replacingOccurrences(of: "## Resumen", with: "").trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct EtiquetaEstado: View {
+    let estado: EstadoReunion
+
+    var body: some View {
+        if estado != .listo {
+            HStack(spacing: 4) {
+                if estado.enProceso { ProgressView().controlSize(.mini) }
+                Text(estado.texto)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(estado == .error ? Color.red.opacity(0.15) : Color.secondary.opacity(0.15), in: Capsule())
+            .foregroundStyle(estado == .error ? .red : .secondary)
+        }
+    }
+}

@@ -64,6 +64,22 @@ powershell -ExecutionPolicy Bypass -File instalar_tarea.ps1
 
 El registro queda en `datos\servidor.log`.
 
+## Acceso desde el iPhone (Tailscale, gratis)
+
+1. Instalá Tailscale en el server (`winget install Tailscale.Tailscale`) y en el iPhone (App Store),
+   y entrá con la misma cuenta en los dos.
+2. En el server, en PowerShell:
+   ```powershell
+   tailscale serve --bg 8750
+   ```
+   Te muestra una dirección del tipo `https://nombre-del-server.tu-red.ts.net`. Esa es la que va en la app.
+
+Solo tus dispositivos conectados a Tailscale pueden entrar, y además la API pide la clave.
+
+## App de iPhone
+
+Está en la carpeta [`ios/`](ios/README.md).
+
 ## Velocidad esperada (sin tarjeta de video)
 
 - Transcripción con `small`: una reunión de 1 hora tarda unos 5 minutos en un procesador de 4 núcleos.

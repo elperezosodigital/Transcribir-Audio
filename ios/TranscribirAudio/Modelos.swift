@@ -1,0 +1,122 @@
+import Foundation
+
+enum EstadoReunion: String, Codable {
+    case pendiente, descargando, transcribiendo, resumiendo, listo, error, borrada
+
+    var texto: String {
+        switch self {
+        case .pendiente: "En cola"
+        case .descargando: "Bajando de Plaud"
+        case .transcribiendo: "Transcribiendo"
+        case .resumiendo: "Resumiendo"
+        case .listo: "Lista"
+        case .error: "Error"
+        case .borrada: "Borrada"
+        }
+    }
+
+    var enProceso: Bool { [.pendiente, .descargando, .transcribiendo, .resumiendo].contains(self) }
+}
+
+struct ResumenReunion: Codable, Identifiable, Hashable {
+    let id: Int
+    let origen: String
+    let titulo: String
+    let grabadaEn: String?
+    let duracionSeg: Int?
+    let estado: EstadoReunion
+    let idioma: String?
+    let actualizadaEn: String
+    let vistaPrevia: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, origen, titulo, estado, idioma
+        case grabadaEn = "grabada_en"
+        case duracionSeg = "duracion_seg"
+        case actualizadaEn = "actualizada_en"
+        case vistaPrevia = "vista_previa"
+    }
+}
+
+struct Segmento: Codable, Hashable, Identifiable {
+    let inicio: Double
+    let fin: Double
+    let texto: String
+    var id: Double { inicio }
+}
+
+struct Reunion: Codable, Identifiable {
+    let id: Int
+    let origen: String
+    let titulo: String
+    let grabadaEn: String?
+    let duracionSeg: Int?
+    let estado: EstadoReunion
+    let error: String?
+    let idioma: String?
+    let segmentos: [Segmento]
+    let resumen: String?
+    let creadaEn: String
+    let tieneAudio: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, origen, titulo, estado, error, idioma, segmentos, resumen
+        case grabadaEn = "grabada_en"
+        case duracionSeg = "duracion_seg"
+        case creadaEn = "creada_en"
+        case tieneAudio = "tiene_audio"
+    }
+}
+
+struct EstadoServidor: Codable {
+    let ultimaRevision: String?
+    let ultimoError: String?
+    let trabajandoEn: String?
+    let pendientes: Int
+
+    enum CodingKeys: String, CodingKey {
+        case pendientes
+        case ultimaRevision = "ultima_revision"
+        case ultimoError = "ultimo_error"
+        case trabajandoEn = "trabajando_en"
+    }
+}
+
+enum Formato {
+    static func duracion(_ segundos: Int?) -> String {
+        guard let s = segundos, s > 0 else { return "" }
+        let h = s / 3600, m = (s % 3600) / 60
+        return h > 0 ? "\(h) h \(m) min" : "\(max(m, 1)) min"
+    }
+
+    static func marca(_ segundos: Double) -> String {
+        let s = Int(segundos)
+        let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
+    }
+
+    private static let isoConZona: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let isoSinZona: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return f
+    }()
+
+    static func fecha(_ texto: String?) -> Date? {
+        guard let texto else { return nil }
+        if let d = isoConZona.date(from: texto) { return d }
+        return isoSinZona.date(from: String(texto.prefix(19)))
+    }
+
+    static func fechaLegible(_ texto: String?) -> String {
+        guard let d = fecha(texto) else { return "" }
+        return d.formatted(.dateTime.day().month(.abbreviated).year().hour().minute())
+    }
+}

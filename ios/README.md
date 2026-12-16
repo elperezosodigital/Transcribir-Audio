@@ -1,0 +1,32 @@
+# App de iPhone
+
+SwiftUI, iOS 17 o más nuevo. Muestra las reuniones que transcribe el server, con resumen,
+transcripción con tiempos (tocás una frase y el audio salta ahí), búsqueda, grabación desde el
+iPhone, subida de audios y un botón para pasarle la reunión a Claude por la hoja de compartir.
+
+## Armar el proyecto en la Mac
+
+Opción A, con XcodeGen (recomendada):
+
+```bash
+brew install xcodegen
+cd ios
+xcodegen
+open TranscribirAudio.xcodeproj
+```
+
+Opción B, a mano: en Xcode, File > New > Project > iOS App (SwiftUI, nombre TranscribirAudio),
+borrá los archivos `ContentView.swift` y `TranscribirAudioApp.swift` que crea Xcode, y arrastrá
+todos los `.swift` de la carpeta `TranscribirAudio/`. En la pestaña Info del target agregá
+`Privacy - Microphone Usage Description`.
+
+Después, en Signing & Capabilities elegí tu equipo de Apple Developer y corré en tu iPhone.
+
+## Conectarla al server
+
+En la app, tocá el engranaje y poné:
+
+- **Dirección**: la dirección HTTPS que te da Tailscale para el server (ver el README principal).
+- **Clave**: la misma `CLAVE_API` del archivo `.env` del server.
+
+Tocá "Probar conexión" para ver que todo esté bien.
