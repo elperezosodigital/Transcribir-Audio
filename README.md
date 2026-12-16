@@ -1,63 +1,94 @@
 # Transcribir Audio
 
-Programa que transcribe grabaciones (Plaud, celular, WhatsApp, etc.) con **Whisper** y, si querés,
-saca un **resumen y notas de reunión** (decisiones, tareas pendientes, dudas) con Claude.
+Grabás con **Plaud** (o con el celular), tu **server Windows** baja el audio, lo transcribe con
+**Whisper** y arma un **resumen con notas de la reunión** usando un modelo de IA local (Ollama).
+Después lo ves todo en la **app de iPhone**.
 
-Todo el reconocimiento de voz corre en tu máquina: los audios no salen de tu PC.
-Solo el texto se manda a Claude cuando pedís resumen.
+Todo corre en tu server: sin suscripciones y sin gastar los minutos de transcripción de Plaud
+(solo se baja el audio original).
 
-## Qué deja por cada audio
-
-En `salida/<nombre del audio>/`:
-
-| Archivo | Qué es |
-|---|---|
-| `transcripcion.txt` | Texto completo con la hora de cada frase, `[mm:ss]` |
-| `subtitulos.srt` | Subtítulos para video |
-| `notas.md` / `notas.docx` | Resumen, temas, acuerdos, tareas y dudas (solo con clave de Claude) |
-| `info.json` | Idioma detectado, duración y cuánto tardó |
-
-## Instalación (Windows)
-
-1. Instalá **Python 3.11 o más nuevo** desde python.org (marcá "Add Python to PATH").
-2. Instalá **ffmpeg**: en PowerShell, `winget install Gyan.FFmpeg`.
-3. En la carpeta del programa:
-   ```powershell
-   python -m venv .venv
-   .venv\Scripts\activate
-   pip install -r requirements.txt
-   ```
-4. (Opcional, para resúmenes) Guardá tu clave de la API de Claude:
-   ```powershell
-   setx ANTHROPIC_API_KEY "tu-clave"
-   ```
-   y abrí una ventana nueva de PowerShell.
-
-Si la PC tiene tarjeta NVIDIA, el programa la usa sola y va varias veces más rápido
-(hace falta tener los drivers de NVIDIA al día).
-
-## Uso
-
-Audios puntuales:
-```powershell
-python transcriptor.py "C:\Grabaciones\reunion cliente.m4a"
+```
+Plaud ──► nube de Plaud ──► server Windows (Whisper + Ollama) ──► API ──► app de iPhone
+                              ▲
+celular (subida desde la app o carpeta sincronizada)
 ```
 
-Modo automático: vigila una carpeta y procesa cada audio nuevo que caiga ahí
-(por ejemplo la carpeta donde exportás de Plaud, o una carpeta de Google Drive
-sincronizada con el celular):
+## Qué hace el servidor
+
+- Cada 10 minutos (configurable) revisa si hay grabaciones nuevas en Plaud y baja el audio.
+- También vigila una carpeta (`datos\celular`) por si tirás audios ahí.
+- Transcribe con Whisper, con la hora de cada frase.
+- Hace el resumen: resumen, temas, decisiones, tareas pendientes y dudas.
+- Sirve todo por una API con clave para la app de iPhone, que además puede subir notas de voz.
+- Si se apaga a mitad de algo, al volver retoma lo pendiente.
+
+## Instalación en Windows (una sola vez)
+
+En PowerShell:
+
 ```powershell
-python transcriptor.py --vigilar "C:\Grabaciones" --salida "C:\Transcripciones"
+winget install Python.Python.3.12
+winget install Gyan.FFmpeg
+winget install OpenJS.NodeJS.LTS
+winget install Ollama.Ollama
 ```
 
-Opciones:
+Cerrá y abrí PowerShell de nuevo, y después:
 
-- `--modelo small|medium|large-v3|turbo`: más grande = más preciso pero más lento.
-  `small` anda bien en cualquier PC; con tarjeta NVIDIA conviene `turbo` o `large-v3`.
-- `--idioma es` o `--idioma en`: fuerza el idioma (si no, lo detecta solo).
-- `--sin-resumen`: solo transcribe.
+```powershell
+# 1. Herramienta oficial de Plaud e inicio de sesión (abre el navegador)
+npm install -g @plaud-ai/cli
+plaud login
 
-## Referencia de velocidad
+# 2. Modelo local para los resúmenes (unos 5 GB; pedí qwen2.5:3b si el server tiene menos de 16 GB de RAM)
+ollama pull qwen2.5:7b
 
-Con el modelo `small` en un procesador de 4 núcleos sin tarjeta de video, una reunión de
-65 minutos tardó unos 5 minutos.
+# 3. El programa
+git clone https://github.com/elperezosodigital/transcribir-audio
+cd transcribir-audio
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.ejemplo .env
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Abrí `.env` con el Bloc de notas y pegá la clave que te imprimió el último comando en `CLAVE_API=`.
+
+Probalo a mano con `python -m servidor.app` (la primera vez baja el modelo de Whisper, unos 500 MB).
+Cuando veas que anda, dejalo arrancando solo:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File instalar_tarea.ps1
+```
+
+El registro queda en `datos\servidor.log`.
+
+## Velocidad esperada (sin tarjeta de video)
+
+- Transcripción con `small`: una reunión de 1 hora tarda unos 5 minutos en un procesador de 4 núcleos.
+- Resumen con `qwen2.5:7b`: varios minutos más por reunión. Corre en segundo plano.
+
+## API (la usa la app de iPhone)
+
+Todas las rutas piden el encabezado `Authorization: Bearer <CLAVE_API>`.
+
+| Método | Ruta | Para qué |
+|---|---|---|
+| GET | `/api/reuniones?buscar=texto` | Lista de reuniones (busca en título, transcripción y resumen) |
+| GET | `/api/reuniones/{id}` | Detalle: segmentos con tiempos, resumen, estado |
+| GET | `/api/reuniones/{id}/texto` | Resumen + transcripción en texto, para compartir o pasar a Claude |
+| GET | `/api/reuniones/{id}/srt` | Subtítulos |
+| GET | `/api/reuniones/{id}/audio` | El audio original |
+| POST | `/api/reuniones` | Subir un audio (multipart: `archivo`, `titulo` opcional) |
+| PATCH | `/api/reuniones/{id}` | Cambiar el título (`{"titulo": "..."}`) |
+| POST | `/api/reuniones/{id}/reprocesar` | Volver a transcribir |
+| DELETE | `/api/reuniones/{id}` | Borrar |
+| POST | `/api/revisar` | Buscar grabaciones nuevas ya |
+| GET | `/api/estado` | Qué está haciendo el server |
+
+## Transcribir un archivo suelto
+
+```powershell
+python -m servidor.transcribir "C:\Grabaciones\reunion.m4a"
+```

@@ -1,0 +1,102 @@
+"""Motor de transcripción con Whisper (faster-whisper). Corre en CPU o en tarjeta NVIDIA si hay."""
+import subprocess
+import threading
+from pathlib import Path
+
+import numpy as np
+
+from . import config
+
+_modelo = None
+_lock = threading.Lock()
+
+
+def _hay_cuda() -> bool:
+    try:
+        import ctranslate2
+
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False
+
+
+def modelo():
+    global _modelo
+    with _lock:
+        if _modelo is None:
+            from faster_whisper import WhisperModel
+
+            cuda = _hay_cuda()
+            _modelo = WhisperModel(
+                config.MODELO_WHISPER,
+                device="cuda" if cuda else "cpu",
+                compute_type="float16" if cuda else "int8",
+            )
+        return _modelo
+
+
+def cargar_audio(ruta: Path) -> np.ndarray:
+    """Decodifica cualquier formato con ffmpeg a 16 kHz mono."""
+    proc = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(ruta), "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg no pudo leer {ruta.name}: {proc.stderr.decode(errors='ignore')[:500]}")
+    return np.frombuffer(proc.stdout, np.int16).astype(np.float32) / 32768.0
+
+
+def transcribir(ruta: Path) -> tuple[list[dict], str, float]:
+    """Devuelve (segmentos, idioma, duración en segundos)."""
+    audio = cargar_audio(ruta)
+    segmentos, info = modelo().transcribe(
+        audio,
+        language=config.IDIOMA,
+        vad_filter=True,
+        beam_size=5,
+        # evita que Whisper se quede "pegado" repitiendo una frase (p. ej. "Hello." 50 veces)
+        condition_on_previous_text=False,
+    )
+    resultado, anterior, repetidas = [], None, 0
+    for s in segmentos:
+        texto = s.text.strip()
+        if not texto:
+            continue
+        repetidas = repetidas + 1 if texto == anterior else 0
+        anterior = texto
+        if repetidas >= 2:  # la misma frase 3 veces seguidas o más es casi siempre un error
+            continue
+        resultado.append({"inicio": round(s.start, 2), "fin": round(s.end, 2), "texto": texto})
+    return resultado, info.language, info.duration
+
+
+def marca(seg: float) -> str:
+    h, resto = divmod(int(seg), 3600)
+    m, s = divmod(resto, 60)
+    return f"{h:02}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
+
+
+def como_texto(segmentos: list[dict]) -> str:
+    return "\n".join(f"[{marca(s['inicio'])}] {s['texto']}" for s in segmentos)
+
+
+def como_srt(segmentos: list[dict]) -> str:
+    def t(seg: float) -> str:
+        ms = int(round((seg - int(seg)) * 1000))
+        h, resto = divmod(int(seg), 3600)
+        m, s = divmod(resto, 60)
+        return f"{h:02}:{m:02}:{s:02},{ms:03}"
+
+    return "\n".join(
+        f"{i}\n{t(s['inicio'])} --> {t(s['fin'])}\n{s['texto']}\n" for i, s in enumerate(segmentos, 1)
+    )
+
+
+if __name__ == "__main__":
+    # Uso suelto: python -m servidor.transcribir audio.m4a
+    import sys
+
+    for archivo in sys.argv[1:]:
+        segs, idioma, dur = transcribir(Path(archivo))
+        print(f"# {archivo} ({idioma}, {marca(dur)})")
+        print(como_texto(segs))
