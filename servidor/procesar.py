@@ -20,26 +20,35 @@ def avisar_trabajo_nuevo() -> None:
     _despertar.set()
 
 
-def buscar_en_plaud() -> None:
-    for g in plaud.grabaciones_recientes():
-        if db.existe(f"plaud:{g.id}"):
+def buscar_en_plaud(u: dict) -> None:
+    if not plaud.conectado(u["usuario"]):
+        return
+    for g in plaud.grabaciones_recientes(u["usuario"]):
+        if db.existe(f"plaud:{u['id']}:{g.id}"):
             continue
         if g.duracion_seg is not None and g.duracion_seg < DURACION_MINIMA_SEG:
             continue
-        log.info("Grabación nueva en Plaud: %s", g.titulo)
-        db.crear("plaud", f"plaud:{g.id}", g.titulo, g.grabada_en, g.duracion_seg, None)
+        log.info("Grabación nueva en el Plaud de %s: %s", u["usuario"], g.titulo)
+        db.crear(u["id"], "plaud", f"plaud:{u['id']}:{g.id}", g.titulo, g.grabada_en, g.duracion_seg, None)
 
 
-def buscar_en_carpeta() -> None:
-    for ruta in sorted(config.CARPETA_CELULAR.rglob("*")):
+def carpeta_de(usuario: str) -> Path:
+    """Cada usuario tiene su carpeta para tirar audios: datos/celular/<usuario>."""
+    carpeta = config.CARPETA_CELULAR / usuario.lower()
+    carpeta.mkdir(parents=True, exist_ok=True)
+    return carpeta
+
+
+def buscar_en_carpeta(u: dict) -> None:
+    for ruta in sorted(carpeta_de(u["usuario"]).rglob("*")):
         if ruta.suffix.lower() not in EXTENSIONES or db.existe(f"archivo:{ruta}"):
             continue
         tam = ruta.stat().st_size
         time.sleep(3)
         if tam == 0 or ruta.stat().st_size != tam:  # todavía se está copiando
             continue
-        log.info("Audio nuevo en la carpeta: %s", ruta.name)
-        db.crear("celular", f"archivo:{ruta}", ruta.stem, None, None, str(ruta))
+        log.info("Audio nuevo en la carpeta de %s: %s", u["usuario"], ruta.name)
+        db.crear(u["id"], "celular", f"archivo:{ruta}", ruta.stem, None, None, str(ruta))
 
 
 def _borrada(id_: int) -> bool:
@@ -55,8 +64,12 @@ def procesar(fila) -> None:
         audio = fila["archivo_audio"]
         if not audio:
             db.actualizar(id_, estado="descargando")
-            g = plaud.Grabacion(fila["origen_id"].removeprefix("plaud:"), fila["titulo"], fila["grabada_en"], fila["duracion_seg"])
-            audio = str(plaud.bajar(g))
+            usuario = next((u["usuario"] for u in db.usuarios() if u["id"] == fila["usuario_id"]), None)
+            if not usuario:
+                raise RuntimeError("La reunión no tiene usuario")
+            plaud_id = fila["origen_id"].split(":", 2)[-1]
+            g = plaud.Grabacion(plaud_id, fila["titulo"], fila["grabada_en"], fila["duracion_seg"])
+            audio = str(plaud.bajar(usuario, g))
             db.actualizar(id_, archivo_audio=audio)
 
         db.actualizar(id_, estado="transcribiendo", error=None)
@@ -91,14 +104,16 @@ def ciclo() -> None:
         if fila["estado"] != "pendiente":
             db.actualizar(fila["id"], estado="pendiente")
     while True:
-        try:
-            if config.PLAUD_ACTIVO:
-                buscar_en_plaud()
-            buscar_en_carpeta()
-            estado["ultimo_error"] = None
-        except Exception as e:
-            log.warning("No pude revisar audios nuevos: %s", e)
-            estado["ultimo_error"] = str(e)
+        errores = []
+        for u in db.usuarios():
+            try:
+                if config.PLAUD_ACTIVO:
+                    buscar_en_plaud(u)
+                buscar_en_carpeta(u)
+            except Exception as e:
+                log.warning("No pude revisar audios nuevos de %s: %s", u["usuario"], e)
+                errores.append(f"{u['usuario']}: {e}")
+        estado["ultimo_error"] = "; ".join(errores) or None
         estado["ultima_revision"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         for fila in db.pendientes():
             procesar(fila)

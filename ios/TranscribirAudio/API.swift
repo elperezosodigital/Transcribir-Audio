@@ -2,28 +2,54 @@ import Foundation
 
 enum ErrorAPI: LocalizedError {
     case sinConfigurar
-    case claveIncorrecta
+    case sesionVencida
     case servidor(Int, String)
 
     var errorDescription: String? {
         switch self {
-        case .sinConfigurar: "Falta configurar la dirección del server y la clave."
-        case .claveIncorrecta: "La clave no es correcta."
+        case .sinConfigurar: "Falta la dirección del server o iniciar sesión."
+        case .sesionVencida: "Tu sesión venció. Volvé a iniciar sesión."
         case let .servidor(codigo, detalle): "El server respondió \(codigo): \(detalle)"
         }
     }
 }
 
+struct SesionIniciada: Decodable {
+    let token: String
+    let usuario: String
+    let nombre: String
+}
+
 struct API {
     let base: URL
-    let clave: String
+    let token: String
 
     init(ajustes: Ajustes) throws {
-        guard let url = URL(string: ajustes.direccion.trimmingCharacters(in: .whitespaces)),
-              url.scheme != nil, !ajustes.clave.isEmpty
-        else { throw ErrorAPI.sinConfigurar }
+        guard let url = API.url(ajustes.direccion), !ajustes.token.isEmpty else { throw ErrorAPI.sinConfigurar }
         base = url
-        clave = ajustes.clave
+        token = ajustes.token
+    }
+
+    static func url(_ direccion: String) -> URL? {
+        guard let url = URL(string: direccion.trimmingCharacters(in: .whitespaces)), url.scheme != nil else { return nil }
+        return url
+    }
+
+    /// Inicia sesión con usuario y contraseña; devuelve el token que se guarda en el llavero.
+    static func iniciarSesion(direccion: String, usuario: String, contrasena: String) async throws -> SesionIniciada {
+        guard let base = url(direccion) else { throw ErrorAPI.sinConfigurar }
+        var p = URLRequest(url: base.appending(path: "api/login"))
+        p.httpMethod = "POST"
+        p.timeoutInterval = 30
+        p.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        p.httpBody = try JSONEncoder().encode(["usuario": usuario, "contrasena": contrasena])
+        let (datos, respuesta) = try await URLSession.shared.data(for: p)
+        let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
+        if codigo == 401 { throw ErrorAPI.servidor(401, "Usuario o contraseña incorrectos") }
+        guard (200 ..< 300).contains(codigo) else {
+            throw ErrorAPI.servidor(codigo, String(data: datos, encoding: .utf8) ?? "")
+        }
+        return try JSONDecoder().decode(SesionIniciada.self, from: datos)
     }
 
     private func pedido(_ ruta: String, metodo: String = "GET", consulta: [URLQueryItem] = []) -> URLRequest {
@@ -31,7 +57,7 @@ struct API {
         if !consulta.isEmpty { componentes.queryItems = consulta }
         var p = URLRequest(url: componentes.url!)
         p.httpMethod = metodo
-        p.setValue("Bearer \(clave)", forHTTPHeaderField: "Authorization")
+        p.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         p.timeoutInterval = 30
         return p
     }
@@ -39,7 +65,7 @@ struct API {
     private func enviar(_ p: URLRequest) async throws -> Data {
         let (datos, respuesta) = try await URLSession.shared.data(for: p)
         let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
-        if codigo == 401 { throw ErrorAPI.claveIncorrecta }
+        if codigo == 401 { throw ErrorAPI.sesionVencida }
         guard (200 ..< 300).contains(codigo) else {
             throw ErrorAPI.servidor(codigo, String(data: datos, encoding: .utf8) ?? "")
         }
@@ -100,7 +126,7 @@ struct API {
 
         let (datos, respuesta) = try await URLSession.shared.upload(for: p, from: cuerpo)
         let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
-        if codigo == 401 { throw ErrorAPI.claveIncorrecta }
+        if codigo == 401 { throw ErrorAPI.sesionVencida }
         guard (200 ..< 300).contains(codigo) else {
             throw ErrorAPI.servidor(codigo, String(data: datos, encoding: .utf8) ?? "")
         }
@@ -119,6 +145,17 @@ struct API {
 
     func borrar(_ id: Int) async throws {
         _ = try await enviar(pedido("api/reuniones/\(id)", metodo: "DELETE"))
+    }
+
+    func cerrarSesion() async throws {
+        _ = try await enviar(pedido("api/logout", metodo: "POST"))
+    }
+
+    func cambiarContrasena(actual: String, nueva: String) async throws {
+        var p = pedido("api/contrasena", metodo: "POST")
+        p.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        p.httpBody = try JSONEncoder().encode(["actual": actual, "nueva": nueva])
+        _ = try await enviar(p)
     }
 
     func revisarAhora() async throws {

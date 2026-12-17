@@ -30,7 +30,6 @@ AUDIOS = DATOS / "audios"
 BASE = DATOS / "reuniones.db"
 CARPETA_CELULAR = _ruta("CARPETA_CELULAR", "datos/celular")
 
-CLAVE_API = os.environ.get("CLAVE_API", "")
 PUERTO = int(os.environ.get("PUERTO", "8750"))
 HOST = os.environ.get("HOST", "127.0.0.1")
 

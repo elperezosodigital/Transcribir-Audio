@@ -21,11 +21,11 @@ struct ListaView: View {
             Group {
                 if !ajustes.configurado {
                     ContentUnavailableView {
-                        Label("Configurá tu server", systemImage: "server.rack")
+                        Label("Iniciá sesión", systemImage: "person.crop.circle")
                     } description: {
-                        Text("Poné la dirección del server y la clave para ver tus reuniones.")
+                        Text("Entrá con tu usuario del equipo para ver tus reuniones.")
                     } actions: {
-                        Button("Abrir ajustes") { mostrarAjustes = true }.buttonStyle(.borderedProminent)
+                        Button("Iniciar sesión") { mostrarAjustes = true }.buttonStyle(.borderedProminent)
                     }
                 } else if reuniones.isEmpty && !cargando {
                     ContentUnavailableView(
@@ -45,7 +45,7 @@ struct ListaView: View {
             .refreshable { await cargar(revisarPlaud: true) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { mostrarAjustes = true } label: { Image(systemName: "gearshape") }
+                    Button { mostrarAjustes = true } label: { Image(systemName: "person.crop.circle") }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -70,6 +70,9 @@ struct ListaView: View {
                 TextField("Título", text: $nuevoTitulo)
                 Button("Guardar") { if let r = renombrando { Task { await renombrar(r) } } }
                 Button("Cancelar", role: .cancel) {}
+            }
+            .task(id: ajustes.token) {
+                if ajustes.configurado { await cargar() } else { reuniones = [] }
             }
             .task(id: buscar) {
                 try? await Task.sleep(for: .milliseconds(300))
@@ -110,6 +113,10 @@ struct ListaView: View {
             if revisarPlaud { try? await api.revisarAhora() }
             reuniones = try await api.reuniones(buscar: buscar)
             error = nil
+        } catch ErrorAPI.sesionVencida {
+            reuniones = []
+            ajustes.olvidarSesion()
+            mostrarAjustes = true
         } catch {
             self.error = error.localizedDescription
         }

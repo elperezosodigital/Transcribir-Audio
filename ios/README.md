@@ -35,9 +35,10 @@ Después, en Signing & Capabilities elegí tu equipo de Apple Developer y corré
 
 ## Conectarla al server
 
-En la app, tocá el engranaje y poné:
+Cada persona del equipo entra con su usuario y contraseña (los crea el administrador en el server,
+ver el README principal). En la app, tocá el ícono de la persona y poné:
 
-- **Dirección**: la dirección HTTPS que te da Tailscale para el server (ver el README principal).
-- **Clave**: la misma `CLAVE_API` del archivo `.env` del server.
+- **Server**: la dirección HTTPS que te da Tailscale para el server.
+- **Usuario** y **contraseña**.
 
-Tocá "Probar conexión" para ver que todo esté bien.
+Cada uno ve solo sus reuniones. Desde la misma pantalla se cambia la contraseña o se cierra sesión.
