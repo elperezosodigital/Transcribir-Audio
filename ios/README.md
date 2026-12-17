@@ -20,6 +20,17 @@ borrá los archivos `ContentView.swift` y `TranscribirAudioApp.swift` que crea X
 todos los `.swift` de la carpeta `TranscribirAudio/`. En la pestaña Info del target agregá
 `Privacy - Microphone Usage Description`.
 
+Compilar desde la terminal, sin abrir Xcode (si `xcode-select` apunta a las Command Line Tools,
+el `DEVELOPER_DIR` evita tener que cambiarlo con sudo):
+
+```bash
+cd ios
+xcodegen
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project TranscribirAudio.xcodeproj \
+  -scheme TranscribirAudio -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
 Después, en Signing & Capabilities elegí tu equipo de Apple Developer y corré en tu iPhone.
 
 ## Conectarla al server

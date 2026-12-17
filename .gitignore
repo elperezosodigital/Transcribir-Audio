@@ -5,3 +5,8 @@ audios/
 __pycache__/
 *.pyc
 .env
+
+# iOS (generado por xcodegen / xcodebuild)
+ios/*.xcodeproj/
+ios/build/
+xcuserdata/
