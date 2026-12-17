@@ -65,7 +65,7 @@ struct GrabadoraView: View {
             }
             do {
                 let sesion = AVAudioSession.sharedInstance()
-                try sesion.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+                try sesion.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
                 try sesion.setActive(true)
                 let destino = FileManager.default.temporaryDirectory
                     .appending(path: "grabacion-\(Int(Date().timeIntervalSince1970)).m4a")
