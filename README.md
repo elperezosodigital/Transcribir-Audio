@@ -50,10 +50,11 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.ejemplo .env
-python -c "import secrets; print(secrets.token_urlsafe(32))"
+python -m servidor.usuarios crear hernan
 ```
 
-Abrí `.env` con el Bloc de notas y pegá la clave que te imprimió el último comando en `CLAVE_API=`.
+El primer usuario que creás queda como administrador. Si ya habías hecho `plaud login`, esa sesión
+de Plaud queda conectada a ese usuario.
 
 Probalo a mano con `python -m servidor.app` (la primera vez baja el modelo de Whisper, unos 500 MB).
 Cuando veas que anda, dejalo arrancando solo:
@@ -74,11 +75,37 @@ El registro queda en `datos\servidor.log`.
    ```
    Te muestra una dirección del tipo `https://nombre-del-server.tu-red.ts.net`. Esa es la que va en la app.
 
-Solo tus dispositivos conectados a Tailscale pueden entrar, y además la API pide la clave.
+Solo los dispositivos de tu red de Tailscale pueden entrar, y además la API pide usuario y contraseña.
+Para el equipo: invitá a cada persona a tu red de Tailscale (o compartile solo el server).
 
 ## App de iPhone
 
 Está en la carpeta [`ios/`](ios/README.md).
+
+## Usuarios del equipo
+
+Cada persona tiene su usuario y contraseña, ve solo sus reuniones y puede conectar su propio Plaud.
+Todo se administra en el server, en PowerShell dentro de la carpeta del programa (con `.venv` activado):
+
+```powershell
+python -m servidor.usuarios crear ana          # pide nombre y contraseña
+python -m servidor.usuarios plaud ana          # abre el navegador para conectar el Plaud de Ana
+python -m servidor.usuarios lista
+python -m servidor.usuarios contrasena ana     # cambia la contraseña y cierra sus sesiones
+python -m servidor.usuarios borrar ana
+```
+
+Para conectar el Plaud de otra persona, ella tiene que iniciar sesión con su cuenta de Plaud en el
+navegador que se abre en el server (o pasarte sus datos para hacerlo vos).
+
+Los audios que alguien tire en `datos\celular\<usuario>` se cargan a nombre de esa persona.
+
+### Si ya tenías instalada la versión anterior (con CLAVE_API)
+
+1. `git pull` y `pip install -r requirements.txt`.
+2. `python -m servidor.usuarios crear hernan`: tus reuniones y tu sesión de Plaud pasan a tu usuario.
+3. Reiniciá el server. `CLAVE_API` ya no se usa; podés borrarla del `.env`.
+4. Actualizá la app desde TestFlight e iniciá sesión con tu usuario.
 
 ## Velocidad esperada (sin tarjeta de video)
 
@@ -87,7 +114,9 @@ Está en la carpeta [`ios/`](ios/README.md).
 
 ## API (la usa la app de iPhone)
 
-Todas las rutas piden el encabezado `Authorization: Bearer <CLAVE_API>`.
+Primero `POST /api/login` con `{"usuario": "...", "contrasena": "..."}` devuelve un `token`.
+Todas las demás rutas piden el encabezado `Authorization: Bearer <token>` y solo muestran las
+reuniones de ese usuario.
 
 | Método | Ruta | Para qué |
 |---|---|---|
@@ -102,6 +131,9 @@ Todas las rutas piden el encabezado `Authorization: Bearer <CLAVE_API>`.
 | DELETE | `/api/reuniones/{id}` | Borrar |
 | POST | `/api/revisar` | Buscar grabaciones nuevas ya |
 | GET | `/api/estado` | Qué está haciendo el server |
+| GET | `/api/yo` | Datos del usuario y si tiene Plaud conectado |
+| POST | `/api/contrasena` | Cambiar la contraseña (`{"actual": "...", "nueva": "..."}`) |
+| POST | `/api/logout` | Cerrar la sesión |
 
 ## Transcribir un archivo suelto
 

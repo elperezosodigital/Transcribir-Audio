@@ -1,7 +1,8 @@
 """Baja grabaciones de Plaud usando la herramienta oficial de línea de comandos (npm @plaud-ai/cli).
 
 Solo descarga el audio original: NO usa la transcripción de Plaud, así que no gasta tus minutos.
-Antes de usarlo hay que iniciar sesión una vez en el server con:  plaud login
+Cada usuario del equipo tiene su propia sesión de Plaud, guardada en datos/plaud/<usuario>.
+Para conectarla:  python -m servidor.usuarios plaud <usuario>
 """
 import json
 import logging
@@ -41,8 +42,23 @@ def _ejecutable() -> str:
     raise PlaudError("No encuentro el comando 'plaud'. Instalalo con: npm install -g @plaud-ai/cli")
 
 
-def _correr(*args: str, timeout: int = 180) -> str:
-    entorno = {**os.environ, "NO_COLOR": "1", "FORCE_COLOR": "0"}
+def carpeta_usuario(usuario: str) -> Path:
+    """Carpeta que el CLI de Plaud usa como 'inicio' para este usuario (ahí guarda su sesión)."""
+    return config.DATOS / "plaud" / usuario.lower()
+
+
+def conectado(usuario: str) -> bool:
+    return any((carpeta_usuario(usuario) / ".plaud").glob("tokens*.json"))
+
+
+def entorno_de(usuario: str) -> dict:
+    inicio = str(carpeta_usuario(usuario))
+    # El CLI busca su sesión en la carpeta de inicio: HOME en Linux/Mac, USERPROFILE en Windows
+    return {**os.environ, "HOME": inicio, "USERPROFILE": inicio, "NO_COLOR": "1", "FORCE_COLOR": "0"}
+
+
+def _correr(usuario: str, *args: str, timeout: int = 180) -> str:
+    entorno = entorno_de(usuario)
     proc = subprocess.run(
         [_ejecutable(), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=timeout, env=entorno, stdin=subprocess.DEVNULL,
@@ -50,7 +66,8 @@ def _correr(*args: str, timeout: int = 180) -> str:
     salida = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
         if "plaud login" in salida or "AUTH" in salida:
-            raise PlaudError("La sesión de Plaud venció. En el server corré: plaud login")
+            raise PlaudError(f"La sesión de Plaud de {usuario} venció. En el server corré: "
+                             f"python -m servidor.usuarios plaud {usuario}")
         raise PlaudError(f"plaud {' '.join(args)} falló: {salida.strip()[:500]}")
     return proc.stdout
 
@@ -79,13 +96,13 @@ def _primero(d: dict, *claves):
 
 # ---- Enlace "identity" (el que usa `plaud login` por defecto) -------------------------------
 
-def _listar_v2(desde_ms: int) -> list[Grabacion]:
+def _listar_v2(usuario: str, desde_ms: int) -> list[Grabacion]:
     grabaciones, cursor = [], None
     for _ in range(20):  # tope de páginas por revisión
         args = ["recordings", "list", "--json", "--limit", "100", "--start-date", str(desde_ms)]
         if cursor:
             args += ["--cursor", cursor]
-        datos = json.loads(_correr(*args))
+        datos = json.loads(_correr(usuario, *args))
         for r in datos.get("recordings", []):
             rid = _primero(r, "file_id", "id")
             if not rid:
@@ -102,8 +119,8 @@ def _listar_v2(desde_ms: int) -> list[Grabacion]:
     return grabaciones
 
 
-def _bajar_v2(rec_id: str, destino: Path) -> None:
-    _correr("recordings", "get", rec_id, "--output", str(destino), timeout=1800)
+def _bajar_v2(usuario: str, rec_id: str, destino: Path) -> None:
+    _correr(usuario, "recordings", "get", rec_id, "--output", str(destino), timeout=1800)
 
 
 # ---- Enlace "portal" (sesiones viejas del CLI) ---------------------------------------------
@@ -111,8 +128,8 @@ def _bajar_v2(rec_id: str, destino: Path) -> None:
 _FILA = re.compile(r"^\s{2}(\S+)\s{2,}(.*?)\s{2,}(\S.*?)\s{2,}(\S+)\s*$")
 
 
-def _listar_portal(desde: datetime) -> list[Grabacion]:
-    salida = _correr("files", "--page-size", "100", "--date-from", desde.strftime("%Y-%m-%d"))
+def _listar_portal(usuario: str, desde: datetime) -> list[Grabacion]:
+    salida = _correr(usuario, "files", "--page-size", "100", "--date-from", desde.strftime("%Y-%m-%d"))
     grabaciones, en_tabla = [], False
     for linea in salida.splitlines():
         if "─" in linea:  # la línea separadora de la tabla
@@ -126,8 +143,8 @@ def _listar_portal(desde: datetime) -> list[Grabacion]:
     return grabaciones
 
 
-def _bajar_portal(rec_id: str, destino: Path) -> None:
-    salida = _correr("audio", rec_id)
+def _bajar_portal(usuario: str, rec_id: str, destino: Path) -> None:
+    salida = _correr(usuario, "audio", rec_id)
     url = next((l.strip() for l in salida.splitlines() if l.strip().startswith("https://")), None)
     if not url:
         raise PlaudError(f"Plaud todavía no tiene el audio de {rec_id} listo para bajar.")
@@ -140,33 +157,33 @@ def _bajar_portal(rec_id: str, destino: Path) -> None:
 
 # ---- Interfaz pública ----------------------------------------------------------------------
 
-_modo: str | None = None
+_modo: dict[str, str] = {}  # por usuario: "v2" o "portal"
 
 
-def grabaciones_recientes(dias: int = config.PLAUD_DIAS) -> list[Grabacion]:
-    global _modo
+def grabaciones_recientes(usuario: str, dias: int = config.PLAUD_DIAS) -> list[Grabacion]:
     desde = datetime.now(timezone.utc) - timedelta(days=dias)
-    if _modo != "portal":
+    if _modo.get(usuario) != "portal":
         try:
-            lista = _listar_v2(int(desde.timestamp() * 1000))
-            _modo = "v2"
+            lista = _listar_v2(usuario, int(desde.timestamp() * 1000))
+            _modo[usuario] = "v2"
             return lista
         except PlaudError as e:
             if "not available" not in str(e) and "portal" not in str(e).lower():
                 raise
-            _modo = "portal"
-    return _listar_portal(desde)
+            _modo[usuario] = "portal"
+    return _listar_portal(usuario, desde)
 
 
-def bajar(grabacion: Grabacion) -> Path:
-    destino = config.AUDIOS / f"plaud_{re.sub(r'[^A-Za-z0-9_-]', '_', grabacion.id)}.audio"
+def bajar(usuario: str, grabacion: Grabacion) -> Path:
+    seguro = re.sub(r"[^A-Za-z0-9_-]", "_", grabacion.id)
+    destino = config.AUDIOS / f"plaud_{usuario.lower()}_{seguro}.audio"
     if destino.exists() and destino.stat().st_size > 0:
         return destino
     temporal = destino.with_suffix(".parcial")
     temporal.unlink(missing_ok=True)
     for intento in range(3):
         try:
-            (_bajar_portal if _modo == "portal" else _bajar_v2)(grabacion.id, temporal)
+            (_bajar_portal if _modo.get(usuario) == "portal" else _bajar_v2)(usuario, grabacion.id, temporal)
             break
         except PlaudError:
             if intento == 2:

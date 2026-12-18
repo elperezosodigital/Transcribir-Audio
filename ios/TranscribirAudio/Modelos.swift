@@ -73,9 +73,11 @@ struct EstadoServidor: Codable {
     let ultimoError: String?
     let trabajandoEn: String?
     let pendientes: Int
+    let plaudConectado: Bool?
 
     enum CodingKeys: String, CodingKey {
         case pendientes
+        case plaudConectado = "plaud_conectado"
         case ultimaRevision = "ultima_revision"
         case ultimoError = "ultimo_error"
         case trabajandoEn = "trabajando_en"
