@@ -20,7 +20,8 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import buscar as buscador, config, db, exportar, hablantes, plaud, procesar, resumen, vigilante, vocabulario
+from . import (buscar as buscador, config, db, exportar, hablantes, plaud, plaud_conexion, procesar, resumen, vigilante,
+               vocabulario)
 from .transcribir import como_srt
 
 log = logging.getLogger("app")
@@ -43,6 +44,15 @@ def autorizar(authorization: str = Header(default="")) -> dict:
 Usuario = Annotated[dict, Depends(autorizar)]
 
 
+def solo_admin(usuario: Usuario) -> dict:
+    if not usuario["es_admin"]:
+        raise HTTPException(403, "Solo el administrador puede hacer esto")
+    return usuario
+
+
+Admin = Annotated[dict, Depends(solo_admin)]
+
+
 def _reunion(id_: int, usuario: dict) -> dict:
     datos = db.obtener(id_)
     if not datos or datos["estado"] == "borrada" or datos["usuario_id"] != usuario["id"]:
@@ -62,7 +72,8 @@ def login(c: Credenciales):
         time.sleep(1)  # frena a quien pruebe contraseñas al azar
         raise HTTPException(401, "Usuario o contraseña incorrectos")
     token, u = resultado
-    return {"token": token, "usuario": u["usuario"], "nombre": u["nombre"], "es_admin": bool(u["es_admin"])}
+    return {"token": token, "usuario": u["usuario"], "nombre": u["nombre"], "es_admin": bool(u["es_admin"]),
+            "cambiar_contrasena": bool(u["cambiar_clave"])}
 
 
 @app.post("/api/logout")
@@ -88,7 +99,91 @@ def cambiar_contrasena(c: CambioContrasena, usuario: Usuario):
 
 @app.get("/api/yo")
 def yo(usuario: Usuario):
-    return {**usuario, "es_admin": bool(usuario["es_admin"]), "plaud_conectado": plaud.conectado(usuario["usuario"])}
+    return {**usuario, "es_admin": bool(usuario["es_admin"]), "plaud_conectado": plaud.conectado(usuario["usuario"]),
+            "cambiar_contrasena": bool(usuario["cambiar_clave"])}
+
+
+# ---- Plaud de cada usuario, conectado desde la app ------------------------------------------
+# La cuenta de Plaud queda atada al usuario con el que se inició sesión en la app (el del token).
+
+@app.post("/api/plaud/conectar")
+def plaud_conectar(usuario: Usuario):
+    try:
+        return {"url": plaud_conexion.empezar(usuario["usuario"])}
+    except (plaud_conexion.ConexionError, plaud.PlaudError) as e:
+        raise HTTPException(409, str(e)) from e
+
+
+class RespuestaPlaud(BaseModel):
+    url: str
+
+
+@app.post("/api/plaud/terminar")
+def plaud_terminar(r: RespuestaPlaud, usuario: Usuario):
+    try:
+        plaud_conexion.terminar(usuario["usuario"], r.url)
+    except plaud_conexion.ConexionError as e:
+        raise HTTPException(409, str(e)) from e
+    procesar.avisar_trabajo_nuevo()  # que baje sus grabaciones ya
+    return {"ok": True, "plaud_conectado": plaud.conectado(usuario["usuario"])}
+
+
+@app.delete("/api/plaud")
+def plaud_desconectar(usuario: Usuario):
+    plaud_conexion.desconectar(usuario["usuario"])
+    return {"ok": True, "plaud_conectado": False}
+
+
+# ---- Usuarios del equipo (solo el administrador) --------------------------------------------
+
+_NOMBRE_USUARIO = re.compile(r"^[a-z0-9][a-z0-9._-]{1,29}$")
+
+
+def _usuario_publico(u: dict) -> dict:
+    return {"id": u["id"], "usuario": u["usuario"], "nombre": u["nombre"], "es_admin": bool(u["es_admin"]),
+            "cambiar_contrasena": bool(u.get("cambiar_clave")), "plaud_conectado": plaud.conectado(u["usuario"])}
+
+
+@app.get("/api/usuarios")
+def ver_usuarios(admin: Admin):
+    return [_usuario_publico(u) for u in db.usuarios()]
+
+
+class UsuarioNuevo(BaseModel):
+    usuario: str
+    nombre: str = ""
+    contrasena: str
+    es_admin: bool = False
+
+
+@app.post("/api/usuarios", status_code=201)
+def crear_usuario(n: UsuarioNuevo, admin: Admin):
+    nombre_usuario = n.usuario.strip().lower()
+    if not _NOMBRE_USUARIO.match(nombre_usuario):
+        raise HTTPException(400, "El usuario va en minúscula, sin espacios ni tildes (por ejemplo: jessi)")
+    if db.usuario_por_nombre(nombre_usuario):
+        raise HTTPException(400, f"Ya existe el usuario '{nombre_usuario}'")
+    if len(n.contrasena) < 8:
+        raise HTTPException(400, "La contraseña tiene que tener al menos 8 caracteres")
+    uid = db.crear_usuario(nombre_usuario, n.nombre.strip() or nombre_usuario, n.contrasena, es_admin=n.es_admin,
+                           cambiar_clave=True)
+    log.info("%s creó el usuario %s desde la app", admin["usuario"], nombre_usuario)
+    return _usuario_publico(next(u for u in db.usuarios() if u["id"] == uid))
+
+
+class ContrasenaTemporal(BaseModel):
+    contrasena: str
+
+
+@app.post("/api/usuarios/{id_}/contrasena")
+def poner_contrasena_temporal(id_: int, c: ContrasenaTemporal, admin: Admin):
+    """Para quien se olvidó la contraseña: el administrador pone una temporal y la persona la cambia al entrar."""
+    if not any(u["id"] == id_ for u in db.usuarios()):
+        raise HTTPException(404, "No existe ese usuario")
+    if len(c.contrasena) < 8:
+        raise HTTPException(400, "La contraseña tiene que tener al menos 8 caracteres")
+    db.cambiar_contrasena(id_, c.contrasena, temporal=True)
+    return {"ok": True}
 
 
 @app.get("/api/estado")
@@ -776,7 +871,7 @@ def main() -> None:
     log.info("Server listo en http://%s:%s (Whisper %s)", config.HOST, config.PUERTO, config.MODELO_WHISPER)
     for u in db.usuarios():
         log.info("Usuario %s: %s", u["usuario"], "Plaud conectado" if plaud.conectado(u["usuario"])
-                 else f"SIN Plaud (conectalo con: python -m servidor.usuarios plaud {u['usuario']})")
+                 else "SIN Plaud (se conecta desde la app: Cuenta > Plaud)")
     threading.Thread(target=procesar.ciclo, daemon=True, name="ciclo").start()
     threading.Thread(target=procesar.ciclo_preguntas, daemon=True, name="preguntas").start()
     uvicorn.run(app, host=config.HOST, port=config.PUERTO, log_level="warning")

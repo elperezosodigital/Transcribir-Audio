@@ -2,7 +2,7 @@
 
 Solo descarga el audio original: NO usa la transcripción de Plaud, así que no gasta tus minutos.
 Cada usuario del equipo tiene su propia sesión de Plaud, guardada en datos/plaud/<usuario>.
-Para conectarla:  python -m servidor.usuarios plaud <usuario>
+Se conecta desde la app (Cuenta > Plaud) o en el server con:  python -m servidor.usuarios plaud <usuario>
 """
 import json
 import logging
@@ -78,8 +78,7 @@ def _correr(usuario: str, *args: str, timeout: int = 180) -> str:
     salida = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
         if "plaud login" in salida or "AUTH" in salida:
-            raise PlaudError(f"La sesión de Plaud de {usuario} venció. En el server corré: "
-                             f"python -m servidor.usuarios plaud {usuario}")
+            raise PlaudError(f"La sesión de Plaud de {usuario} venció. Volvé a conectarla en la app: Cuenta > Plaud.")
         raise PlaudError(f"plaud {' '.join(args)} falló: {salida.strip()[:500]}")
     return proc.stdout
 

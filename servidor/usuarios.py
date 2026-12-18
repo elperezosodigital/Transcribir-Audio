@@ -51,7 +51,7 @@ def crear(usuario: str, admin: bool) -> None:
             shutil.copytree(existente, destino)
             print("Se reutilizó la sesión de Plaud que ya tenías en el server.")
     if not plaud.conectado(usuario):
-        print(f"Para que baje sus grabaciones de Plaud: python -m servidor.usuarios plaud {usuario}")
+        print("Para que baje sus grabaciones de Plaud, que lo conecte desde la app: Cuenta > Plaud.")
 
 
 def lista() -> None:
