@@ -146,3 +146,35 @@ def test_admin_crea_usuario_que_cambia_la_contrasena_al_entrar():
     assert cli.post(f"/api/usuarios/{creado['id']}/contrasena", headers=_cab(ta),
                     json={"contrasena": "otra12345"}).status_code == 200
     assert _sesion(cli, creado["usuario"], "otra12345")["cambiar_contrasena"] is True
+
+
+def test_cuenta_plaud_vieja_no_se_confunde_con_sesion_vencida():
+    # Lo que contesta `plaud recordings list` con una cuenta de Plaud vieja (enlace "Portal"): la sesión está bien
+    portal = ("✗ [PERMISSION_DENIED] list_recordings is unavailable through this connection's legacy Portal "
+              "authorization. Use plaud files instead. If your account is already upgraded to 4.0, run `plaud login` "
+              "again to establish a new authorization. Otherwise, upgrade in the Plaud app before logging in again.")
+    assert not plaud._es_sesion_vencida(portal)
+    assert not plaud._es_sesion_vencida("✗ [UNSUPPORTED] plaud files is not available with the identity link. "
+                                        "Use: plaud recordings list --start-date <epoch_ms>")
+    assert plaud._es_sesion_vencida("✗ [AUTH_FAILED] Token invalid or expired. Run `plaud login`.")
+
+
+def test_con_cuenta_vieja_usa_el_modo_portal(monkeypatch):
+    salidas = {
+        "recordings": (1, "✗ [PERMISSION_DENIED] list_recordings is unavailable through this connection's legacy "
+                          "Portal authorization. If your account is already upgraded to 4.0, run `plaud login` again."),
+        "files": (0, "\nFiles on this page: 1\n\n  ID                                  NAME                                  "
+                     "DATE          DURATION\n  " + "─" * 98 + "\n  abc123                              "
+                     "Reunion Kamal                         2026-12-17    12m05s\n\nPage 1\n"),
+    }
+
+    class Proc:
+        def __init__(self, codigo, salida):
+            self.returncode, self.stdout, self.stderr = codigo, salida, ""
+
+    monkeypatch.setattr(plaud, "_ejecutable", lambda: "plaud")
+    monkeypatch.setattr(plaud.subprocess, "run", lambda args, **kw: Proc(*salidas[args[1]]))
+    plaud._modo.pop("viejo", None)
+    lista = plaud.grabaciones_recientes("viejo")
+    assert [(g.id, g.titulo) for g in lista] == [("abc123", "Reunion Kamal")]
+    assert plaud._modo["viejo"] == "portal"
