@@ -20,16 +20,29 @@ def avisar_trabajo_nuevo() -> None:
     _despertar.set()
 
 
+_avisado_sin_plaud: set[str] = set()
+
+
 def buscar_en_plaud(u: dict) -> None:
     if not plaud.conectado(u["usuario"]):
+        if u["usuario"] not in _avisado_sin_plaud:  # una vez por arranque, para no llenar el registro
+            _avisado_sin_plaud.add(u["usuario"])
+            log.warning("%s no tiene Plaud conectado: no bajo sus grabaciones. En el server corré: "
+                        "python -m servidor.usuarios plaud %s", u["usuario"], u["usuario"])
         return
-    for g in plaud.grabaciones_recientes(u["usuario"]):
+    _avisado_sin_plaud.discard(u["usuario"])
+    grabaciones = plaud.grabaciones_recientes(u["usuario"])
+    nuevas = 0
+    for g in grabaciones:
         if db.existe(f"plaud:{u['id']}:{g.id}"):
             continue
         if g.duracion_seg is not None and g.duracion_seg < DURACION_MINIMA_SEG:
             continue
         log.info("Grabación nueva en el Plaud de %s: %s", u["usuario"], g.titulo)
         db.crear(u["id"], "plaud", f"plaud:{u['id']}:{g.id}", g.titulo, g.grabada_en, g.duracion_seg, None)
+        nuevas += 1
+    log.info("Revisé el Plaud de %s: %s grabaciones de los últimos %s días, %s nuevas",
+             u["usuario"], len(grabaciones), config.PLAUD_DIAS, nuevas)
 
 
 def carpeta_de(usuario: str) -> Path:
@@ -130,10 +143,13 @@ def procesar(fila) -> None:
                 raise RuntimeError("La reunión no tiene usuario")
             plaud_id = fila["origen_id"].split(":", 2)[-1]
             g = plaud.Grabacion(plaud_id, fila["titulo"], fila["grabada_en"], fila["duracion_seg"])
+            log.info("Bajando de Plaud: %s", fila["titulo"])
             audio = str(plaud.bajar(usuario, g))
             db.actualizar(id_, archivo_audio=audio)
 
         db.actualizar(id_, estado="transcribiendo", error=None)
+        log.info("Transcribiendo: %s (en un procesador sin tarjeta de video tarda más o menos lo que dura el audio)",
+                 fila["titulo"])
         inicio = time.time()
         idioma_fijo, palabras, reemplazos = ajustes_de_transcripcion(fila)
         huellas: dict = {}
@@ -247,7 +263,10 @@ def ciclo() -> None:
                 errores.append(f"{u['usuario']}: {e}")
         estado["ultimo_error"] = "; ".join(errores) or None
         estado["ultima_revision"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        for fila in db.pendientes():
+        cola = db.pendientes()
+        if cola:
+            log.info("%s grabación(es) para procesar", len(cola))
+        for fila in cola:
             procesar(fila)
         for id_ in db.pendientes_de_puntos():  # pedidos de "volver a sacar los puntos clave"
             if resumen.disponible():

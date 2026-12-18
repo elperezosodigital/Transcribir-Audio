@@ -51,6 +51,18 @@ def conectado(usuario: str) -> bool:
     return any((carpeta_usuario(usuario) / ".plaud").glob("tokens*.json"))
 
 
+def reusar_login_del_server(usuarios: list) -> None:
+    """Si alguien hizo `plaud login` directo en el server (queda en la carpeta del usuario de Windows) y ningún
+    usuario del equipo tiene Plaud conectado, esa sesión pasa al administrador."""
+    existente = Path.home() / ".plaud"
+    if not usuarios or not any(existente.glob("tokens*.json")) or any(conectado(u["usuario"]) for u in usuarios):
+        return
+    admin = next((u for u in usuarios if u["es_admin"]), usuarios[0])
+    destino = carpeta_usuario(admin["usuario"]) / ".plaud"
+    shutil.copytree(existente, destino, dirs_exist_ok=True)
+    log.info("Usé el 'plaud login' que ya estaba hecho en el server para %s", admin["usuario"])
+
+
 def entorno_de(usuario: str) -> dict:
     inicio = str(carpeta_usuario(usuario))
     # El CLI busca su sesión en la carpeta de inicio: HOME en Linux/Mac, USERPROFILE en Windows
