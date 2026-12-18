@@ -17,6 +17,7 @@ struct ListaView: View {
     @State private var buscando = false
     @State private var grabarYa = false
     @State private var mostrarUnir = false
+    @State private var versionServer: VersionServidor?
     private let navegacion = Navegacion.shared
     private let cola = ColaSubidas.shared
 
@@ -132,6 +133,9 @@ struct ListaView: View {
             if let error {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
+            if let v = versionServer, v.hayAppNueva {
+                AvisoAppNueva(version: v)
+            }
             if !cola.pendientes.isEmpty {
                 HStack {
                     Label("\(cola.pendientes.count) grabación(es) sin enviar: se mandan solas cuando haya conexión",
@@ -164,6 +168,7 @@ struct ListaView: View {
             if revisarPlaud { try? await api.revisarAhora() }
             reuniones = try await api.reuniones(buscar: buscar)
             error = nil
+            versionServer = try? await api.version()
         } catch ErrorAPI.sesionVencida {
             reuniones = []
             ajustes.olvidarSesion()

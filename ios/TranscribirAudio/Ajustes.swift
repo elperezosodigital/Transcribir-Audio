@@ -208,6 +208,8 @@ struct CuentaView: View {
                 Text("Contraseña")
             }
 
+            SeccionVersion()
+
             Section {
                 Button("Cerrar sesión", role: .destructive) { Task { await salir() } }
             }
