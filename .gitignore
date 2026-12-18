@@ -10,3 +10,4 @@ __pycache__/
 ios/*.xcodeproj/
 ios/build/
 xcuserdata/
+.pytest_cache/

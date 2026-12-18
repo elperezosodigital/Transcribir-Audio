@@ -4,6 +4,8 @@ import UIKit
 struct DetalleView: View {
     let id: Int
     let tituloInicial: String
+    /// Si se llega desde la búsqueda: abre la transcripción y hace sonar ese segundo
+    var saltarA: Double? = nil
 
     @Environment(Ajustes.self) private var ajustes
     @State private var reunion: Reunion?
@@ -20,14 +22,20 @@ struct DetalleView: View {
     @State private var exportando = false
     @State private var preguntarQueIncluir = false
     @State private var recarga = 0
+    @State private var yaSalto = false
+    @State private var clientes: [Cliente] = []
+    @State private var corrigiendo = false
+    @State private var palabraMal = ""
+    @State private var palabraBien = ""
 
     var body: some View {
         VStack(spacing: 0) {
             Picker("", selection: $pestana) {
                 Text("Resumen").tag(0)
                 Text("Texto").tag(1)
+                Text("Puntos").tag(4)
                 Text("Mapa").tag(2)
-                Text("Preguntar").tag(3)
+                Text("Chat").tag(3)
             }
             .pickerStyle(.segmented)
             .padding()
@@ -47,6 +55,10 @@ struct DetalleView: View {
                 case 0: resumen(reunion)
                 case 1: transcripcion(reunion)
                 case 2: mapa(reunion)
+                case 4:
+                    PuntosView(reunion: reunion, tiempoActual: reproductor.listo ? reproductor.tiempo : nil,
+                               irA: { segundos in Task { await reproducir(desde: segundos) } },
+                               alCambiar: { recarga += 1 })
                 default:
                     PreguntasView(id: id) { segundos in Task { await reproducir(desde: segundos) } }
                 }
@@ -80,6 +92,10 @@ struct DetalleView: View {
                     Divider()
                     Button { mostrarHablantes = true } label: { Label("Nombres de las personas", systemImage: "person.2") }
                     Button { mostrarPlantillas = true } label: { Label("Plantilla del resumen", systemImage: "list.bullet.rectangle") }
+                    Button { palabraMal = ""; palabraBien = ""; corrigiendo = true } label: {
+                        Label("Corregir una palabra", systemImage: "character.cursor.ibeam")
+                    }
+                    menuCliente
                     Button { Task { await reprocesar() } } label: { Label("Volver a transcribir", systemImage: "arrow.clockwise") }
                 } label: {
                     if exportando { ProgressView() } else { Image(systemName: "ellipsis.circle") }
@@ -102,8 +118,33 @@ struct DetalleView: View {
             Button("Solo la transcripción") { exportarElegido("transcripcion") }
             Button("Cancelar", role: .cancel) { formatoPendiente = nil }
         }
+        .alert("Corregir una palabra", isPresented: $corrigiendo) {
+            TextField("Dice…", text: $palabraMal).autocorrectionDisabled().textInputAutocapitalization(.never)
+            TextField("Tiene que decir…", text: $palabraBien).autocorrectionDisabled()
+            Button("Solo en esta reunión") { Task { await corregir(recordar: false) } }
+            Button("Acá y en las próximas") { Task { await corregir(recordar: true) } }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Cambia la palabra en la transcripción, el resumen, el mapa y los puntos.")
+        }
         .task(id: recarga) { await cargarHastaTerminar() }
         .onDisappear { reproductor.detener() }
+    }
+
+    /// Para guardar la reunión en la carpeta de un cliente
+    private var menuCliente: some View {
+        Menu {
+            Button { Task { await asignar(nil) } } label: {
+                Label("Sin cliente", systemImage: reunion?.clienteId == nil ? "checkmark" : "minus")
+            }
+            ForEach(clientes) { c in
+                Button { Task { await asignar(c.id) } } label: {
+                    if reunion?.clienteId == c.id { Label(c.nombre, systemImage: "checkmark") } else { Text(c.nombre) }
+                }
+            }
+        } label: {
+            Label(reunion?.cliente.map { "Cliente: \($0)" } ?? "Asignar a un cliente", systemImage: "folder")
+        }
     }
 
     /// Texto listo para compartir con la app de Claude, con un pedido al principio.
@@ -257,6 +298,9 @@ struct DetalleView: View {
             Slider(value: Binding(get: { reproductor.tiempo }, set: { reproductor.ir(a: $0) }),
                    in: 0 ... max(reproductor.duracion, 1))
                 .disabled(!reproductor.listo)
+            Button { reproductor.cambiarVelocidad() } label: {
+                Text(reproductor.textoVelocidad).font(.caption.monospacedDigit().bold())
+            }
         }
         .padding()
         .background(.bar)
@@ -265,7 +309,8 @@ struct DetalleView: View {
     private func cargarHastaTerminar() async {
         repeat {
             await cargar()
-            if reunion?.estado.enProceso != true { break }
+            // también mientras el server saca los puntos clave de una reunión que ya estaba lista
+            if reunion?.estado.enProceso != true && reunion?.puntosEstado != "pendiente" { break }
             try? await Task.sleep(for: .seconds(15))
         } while !Task.isCancelled
     }
@@ -276,6 +321,12 @@ struct DetalleView: View {
             reunion = try await api.reunion(id)
             textoCompleto = try await api.textoCompleto(id)
             error = nil
+            if let lista = try? await api.clientes() { clientes = lista }
+            if let segundos = saltarA, !yaSalto {
+                yaSalto = true
+                pestana = 1
+                await reproducir(desde: segundos)
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -296,6 +347,24 @@ struct DetalleView: View {
         }
         reproductor.ir(a: segundos)
         reproductor.reproducir()
+    }
+
+    private func corregir(recordar: Bool) async {
+        let mal = palabraMal.trimmingCharacters(in: .whitespaces)
+        guard !mal.isEmpty else { return }
+        do {
+            let cambios = try await API(ajustes: ajustes).corregir(
+                id, buscar: mal, por: palabraBien.trimmingCharacters(in: .whitespaces), recordar: recordar)
+            await cargar()
+            error = cambios == 0 ? "No encontré \"\(mal)\" en esta reunión." : nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func asignar(_ cliente: Int?) async {
+        do {
+            try await API(ajustes: ajustes).asignarCliente(id, cliente: cliente)
+            await cargar()
+        } catch { self.error = error.localizedDescription }
     }
 
     private func reprocesar() async {

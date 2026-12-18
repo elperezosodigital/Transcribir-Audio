@@ -192,6 +192,12 @@ struct CuentaView: View {
             }
 
             Section {
+                NavigationLink { VocabularioView() } label: { Label("Vocabulario y correcciones", systemImage: "textformat.abc") }
+            } footer: {
+                Text("Nombres, marcas y materiales que el server tiene que escribir bien.")
+            }
+
+            Section {
                 SecureField("Contraseña actual", text: $actual)
                 SecureField("Contraseña nueva (mínimo 8)", text: $nueva)
                 Button("Cambiar contraseña") { Task { await cambiar() } }

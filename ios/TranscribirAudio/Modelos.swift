@@ -35,9 +35,12 @@ struct ResumenReunion: Codable, Identifiable, Hashable {
     let idioma: String?
     let actualizadaEn: String
     let vistaPrevia: String?
+    let clienteId: Int?
+    let etiquetas: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case id, origen, titulo, estado, idioma
+        case id, origen, titulo, estado, idioma, etiquetas
+        case clienteId = "cliente_id"
         case grabadaEn = "grabada_en"
         case duracionSeg = "duracion_seg"
         case actualizadaEn = "actualizada_en"
@@ -103,9 +106,23 @@ struct Reunion: Codable, Identifiable {
     let plantilla: String?
     let instrucciones: String?
     let personas: Int?
+    // Puntos clave, capítulos, datos de la obra, etiquetas, marcas, notas y cliente
+    let puntos: [Punto]?
+    let capitulos: [Capitulo]?
+    let datos: DatosObra?
+    let etiquetas: [String]?
+    let marcas: [Marca]?
+    let notas: String?
+    let clienteId: Int?
+    let cliente: String?
+    /// nil = nunca se sacaron | pendiente | listo | error
+    let puntosEstado: String?
 
     enum CodingKeys: String, CodingKey {
         case id, origen, titulo, estado, error, idioma, segmentos, resumen, hablantes, mapa, plantilla, instrucciones, personas
+        case puntos, capitulos, datos, etiquetas, marcas, notas, cliente
+        case clienteId = "cliente_id"
+        case puntosEstado = "puntos_estado"
         case grabadaEn = "grabada_en"
         case duracionSeg = "duracion_seg"
         case creadaEn = "creada_en"

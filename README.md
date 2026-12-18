@@ -24,6 +24,17 @@ celular (subida desde la app o carpeta sincronizada)
 - Arma un mapa mental de la reunión.
 - Le podés hacer preguntas a una grabación ("¿qué medidas dio el cliente?") y responde la IA del server.
 - Exporta a PDF, Word, texto, Markdown y subtítulos, o comparte el audio.
+- Saca los **puntos clave** de cada grabación: tareas (con quién y para cuándo), decisiones, preguntas
+  abiertas, fechas para la agenda, capítulos por tema y datos de la obra. Cada punto lleva al momento
+  del audio de donde sale.
+- Junta las tareas de todas las reuniones en una sola lista de **pendientes** para ir tildando.
+- **Vocabulario propio**: nombres, marcas y materiales que Whisper tiene que escribir bien, y
+  correcciones automáticas ("cuando escribas X, poné Y").
+- **Clientes**: cada uno junta sus reuniones, lo pendiente y lo acordado, con su idioma y sus palabras.
+- **Marcas y notas**: marcás momentos importantes al grabar o al escuchar, y el resumen los prioriza.
+- **Busca en todas las grabaciones** y te dice en qué reunión y en qué minuto se dijo.
+- Pone título y etiquetas solas a las grabaciones que llegan con la fecha como nombre.
+- Arma un borrador de mensaje de seguimiento para el cliente, en inglés o en español.
 - Sirve todo por una API con clave para la app de iPhone, que además puede subir notas de voz.
 - Si se apaga a mitad de algo, al volver retoma lo pendiente.
 
@@ -132,6 +143,22 @@ Después reiniciá el server (o la PC). La base de datos se actualiza sola.
 - Preguntas a una grabación: la primera tarda unos minutos (la IA lee toda la transcripción); las
   siguientes sobre la misma reunión salen más rápido.
 
+## Puntos clave, vocabulario y clientes
+
+- **Puntos clave**: los saca la IA local después del resumen y suman unos minutos por reunión. Puede
+  equivocarse, sobre todo con fechas: en la app, tocá un punto para escuchar ese momento. Las reuniones
+  que ya tenías no tienen puntos: abrí la pestaña **Puntos** y tocá **Sacar puntos clave**. Para
+  apagarlo: `PUNTOS_ACTIVO=no` en el `.env`.
+- **Vocabulario**: en la app, **Cuenta > Vocabulario y correcciones**. Las palabras propias se usan
+  como pista al transcribir grabaciones nuevas (entran unas 60; primero van las del cliente de esa
+  reunión). Las correcciones automáticas se aplican solas después de transcribir.
+- **Clientes**: si a un cliente le fijás el idioma, sus grabaciones se transcriben en ese idioma sin
+  adivinar. Asigná el cliente antes de tocar **Volver a transcribir** para que tome idioma y palabras.
+- **Títulos**: solo se cambian solos los que son una fecha o un nombre genérico ("Recording 12",
+  "grabacion-123"). Un título que escribiste vos no se toca.
+
+Pruebas del server (no necesitan Ollama ni Whisper): `pip install pytest` y `python -m pytest pruebas`.
+
 ## Quién habla
 
 La separación de voces es automática (sherpa-onnx, corre en el procesador, sin cuentas ni pagos). La
@@ -165,6 +192,17 @@ reuniones de ese usuario.
 | POST | `/api/reuniones/{id}/preguntas` | Preguntarle algo (`{"pregunta": "..."}`); la respuesta llega sola en un rato |
 | DELETE | `/api/reuniones/{id}/preguntas` | Borrar la charla |
 | GET | `/api/reuniones/{id}/exportar?formato=pdf&incluir=resumen,mapa,transcripcion` | Archivo PDF, docx, md o txt |
+| POST | `/api/reuniones/{id}/puntos` | (Volver a) sacar los puntos clave; lo tildado y lo escrito a mano se conserva |
+| POST | `/api/reuniones/{id}/puntos/nuevo` | Agregar una tarea a mano (`{"texto": "...", "fecha": "2026-12-20"}`) |
+| PATCH / DELETE | `/api/puntos/{id}` | Tildar (`{"hecho": true}`), editar o borrar un punto |
+| GET | `/api/pendientes?todas=false` | Tareas de todas las reuniones juntas |
+| POST | `/api/reuniones/{id}/seguimiento?idioma=en` | Borrador de mensaje para el cliente (llega como una respuesta en preguntas) |
+| POST | `/api/reuniones/{id}/corregir` | Buscar y reemplazar en toda la reunión (`{"buscar", "por", "recordar"}`) |
+| GET / PUT | `/api/vocabulario` | Palabras propias y correcciones automáticas |
+| GET | `/api/buscar?q=texto` | En qué reuniones y en qué minuto se dijo algo |
+| GET / POST | `/api/clientes` | Lista de clientes / crear uno |
+| GET / PATCH / DELETE | `/api/clientes/{id}` | Ficha del cliente (reuniones, pendientes, acuerdos) / editar / borrar |
+| PATCH | `/api/reuniones/{id}` | También `marcas`, `notas`, `cliente_id` (0 = sin cliente) y `etiquetas` |
 | DELETE | `/api/reuniones/{id}` | Borrar |
 | POST | `/api/revisar` | Buscar grabaciones nuevas ya |
 | GET | `/api/estado` | Qué está haciendo el server |

@@ -13,6 +13,8 @@ struct ListaView: View {
     @State private var subiendo = false
     @State private var renombrando: ResumenReunion?
     @State private var nuevoTitulo = ""
+    @State private var resultados: [ResultadoBusqueda] = []
+    @State private var buscando = false
 
     private var hayTrabajo: Bool { reuniones.contains { $0.estado.enProceso } }
 
@@ -27,6 +29,9 @@ struct ListaView: View {
                     } actions: {
                         Button("Iniciar sesión") { mostrarAjustes = true }.buttonStyle(.borderedProminent)
                     }
+                } else if !buscar.trimmingCharacters(in: .whitespaces).isEmpty {
+                    // Al buscar se muestra en qué reunión y en qué minuto se dijo
+                    BusquedaView(resultados: resultados, buscando: buscando)
                 } else if reuniones.isEmpty && !cargando {
                     ContentUnavailableView(
                         buscar.isEmpty ? "Todavía no hay reuniones" : "Sin resultados",
@@ -41,11 +46,17 @@ struct ListaView: View {
             .navigationDestination(for: ResumenReunion.self) { r in
                 DetalleView(id: r.id, tituloInicial: r.titulo)
             }
-            .searchable(text: $buscar, prompt: "Buscar en títulos, textos y resúmenes")
+            .searchable(text: $buscar, prompt: "Buscar en todas las grabaciones")
             .refreshable { await cargar(revisarPlaud: true) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { mostrarAjustes = true } label: { Image(systemName: "person.crop.circle") }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if ajustes.configurado {
+                        NavigationLink { PendientesView() } label: { Image(systemName: "checklist") }
+                        NavigationLink { ClientesView() } label: { Image(systemName: "folder") }
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -59,8 +70,8 @@ struct ListaView: View {
             }
             .sheet(isPresented: $mostrarAjustes, onDismiss: { Task { await cargar() } }) { AjustesView() }
             .sheet(isPresented: $mostrarGrabadora) {
-                GrabadoraView { archivo, titulo in
-                    Task { await subir(archivo, titulo: titulo) }
+                GrabadoraView { archivo, titulo, marcas, notas in
+                    Task { await subir(archivo, titulo: titulo, marcas: marcas, notas: notas) }
                 }
             }
             .fileImporter(isPresented: $elegirArchivo, allowedContentTypes: [.audio, .mpeg4Movie, .movie]) { resultado in
@@ -76,7 +87,9 @@ struct ListaView: View {
             }
             .task(id: buscar) {
                 try? await Task.sleep(for: .milliseconds(300))
+                if Task.isCancelled { return }
                 await cargar()
+                await buscarEnTodo()
             }
             .task(id: hayTrabajo) {
                 // Mientras el server está trabajando, refresca cada 15 segundos
@@ -122,17 +135,30 @@ struct ListaView: View {
         }
     }
 
+    private func buscarEnTodo() async {
+        let texto = buscar.trimmingCharacters(in: .whitespaces)
+        guard ajustes.configurado, !texto.isEmpty else {
+            resultados = []
+            return
+        }
+        buscando = true
+        defer { buscando = false }
+        if let encontrados = try? await API(ajustes: ajustes).buscarEnTodo(texto), !Task.isCancelled {
+            resultados = encontrados
+        }
+    }
+
     private func subirElegido(_ url: URL) async {
         let acceso = url.startAccessingSecurityScopedResource()
         defer { if acceso { url.stopAccessingSecurityScopedResource() } }
         await subir(url, titulo: url.deletingPathExtension().lastPathComponent)
     }
 
-    private func subir(_ archivo: URL, titulo: String?) async {
+    private func subir(_ archivo: URL, titulo: String?, marcas: [Marca] = [], notas: String = "") async {
         subiendo = true
         defer { subiendo = false }
         do {
-            try await API(ajustes: ajustes).subir(archivo: archivo, titulo: titulo)
+            try await API(ajustes: ajustes).subir(archivo: archivo, titulo: titulo, marcas: marcas, notas: notas)
             await cargar()
         } catch {
             self.error = "No se pudo subir: \(error.localizedDescription)"
@@ -180,6 +206,12 @@ struct FilaReunion: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+            }
+            if let etiquetas = reunion.etiquetas, !etiquetas.isEmpty {
+                Text(etiquetas.map { "#\($0)" }.joined(separator: "  "))
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
             }
         }
         .padding(.vertical, 4)

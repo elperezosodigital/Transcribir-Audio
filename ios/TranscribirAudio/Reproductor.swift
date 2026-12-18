@@ -10,12 +10,25 @@ final class Reproductor {
     private(set) var tiempo: Double = 0
     private(set) var duracion: Double = 0
     var listo: Bool { jugador != nil }
+    /// Velocidad de reproducción: 1x, 1,25x, 1,5x, 2x o 0,75x
+    private(set) var velocidad: Float = 1
+    var textoVelocidad: String {
+        velocidad == 1 ? "1x" : String(format: "%gx", velocidad)
+    }
+
+    func cambiarVelocidad() {
+        let opciones: [Float] = [1, 1.25, 1.5, 2, 0.75]
+        let actual = opciones.firstIndex(of: velocidad) ?? 0
+        velocidad = opciones[(actual + 1) % opciones.count]
+        jugador?.rate = velocidad
+    }
 
     func cargar(_ archivo: URL) throws {
         try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
         try AVAudioSession.sharedInstance().setActive(true)
         let j = try AVAudioPlayer(contentsOf: archivo)
         j.enableRate = true
+        j.rate = velocidad
         j.prepareToPlay()
         jugador = j
         duracion = j.duration
