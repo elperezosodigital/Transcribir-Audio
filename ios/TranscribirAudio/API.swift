@@ -139,8 +139,66 @@ struct API {
         _ = try await enviar(p)
     }
 
-    func reprocesar(_ id: Int) async throws {
-        _ = try await enviar(pedido("api/reuniones/\(id)/reprocesar", metodo: "POST"))
+    func reprocesar(_ id: Int, personas: Int? = nil) async throws {
+        var p = pedido("api/reuniones/\(id)/reprocesar", metodo: "POST")
+        if let personas {
+            p.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            p.httpBody = try JSONEncoder().encode(["personas": personas])
+        }
+        _ = try await enviar(p)
+    }
+
+    // MARK: Hablantes, plantillas, preguntas y exportar
+
+    /// Pone nombre a las voces: ["0": "Kamal"]. Un nombre vacío vuelve a "Persona N".
+    func nombrarHablantes(_ id: Int, nombres: [String: String]) async throws {
+        var p = pedido("api/reuniones/\(id)", metodo: "PATCH")
+        p.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        p.httpBody = try JSONEncoder().encode(["hablantes": nombres])
+        _ = try await enviar(p)
+    }
+
+    func plantillas() async throws -> [Plantilla] {
+        try await json(pedido("api/plantillas"))
+    }
+
+    func rehacerResumen(_ id: Int, plantilla: String, instrucciones: String?) async throws {
+        var p = pedido("api/reuniones/\(id)/resumen", metodo: "POST")
+        p.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var cuerpo = ["plantilla": plantilla]
+        if let instrucciones { cuerpo["instrucciones"] = instrucciones }
+        p.httpBody = try JSONEncoder().encode(cuerpo)
+        _ = try await enviar(p)
+    }
+
+    func preguntas(_ id: Int) async throws -> [PreguntaIA] {
+        try await json(pedido("api/reuniones/\(id)/preguntas"))
+    }
+
+    func preguntar(_ id: Int, _ pregunta: String) async throws {
+        var p = pedido("api/reuniones/\(id)/preguntas", metodo: "POST")
+        p.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        p.httpBody = try JSONEncoder().encode(["pregunta": pregunta])
+        _ = try await enviar(p)
+    }
+
+    func borrarPreguntas(_ id: Int) async throws {
+        _ = try await enviar(pedido("api/reuniones/\(id)/preguntas", metodo: "DELETE"))
+    }
+
+    /// Baja un archivo del server (PDF, Word, subtítulos...) con un nombre legible, listo para compartir.
+    func bajarArchivo(_ ruta: String, consulta: [URLQueryItem] = [], nombre: String) async throws -> URL {
+        var p = pedido(ruta, consulta: consulta)
+        p.timeoutInterval = 300
+        let (temporal, respuesta) = try await URLSession.shared.download(for: p)
+        let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
+        if codigo == 401 { throw ErrorAPI.sesionVencida }
+        guard (200 ..< 300).contains(codigo) else { throw ErrorAPI.servidor(codigo, "no se pudo bajar el archivo") }
+        let carpeta = FileManager.default.temporaryDirectory.appending(path: "exportar-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: carpeta, withIntermediateDirectories: true)
+        let destino = carpeta.appending(path: nombre)
+        try FileManager.default.moveItem(at: temporal, to: destino)
+        return destino
     }
 
     func borrar(_ id: Int) async throws {

@@ -1,4 +1,5 @@
 """Motor de transcripción con Whisper (faster-whisper). Corre en CPU o en tarjeta NVIDIA si hay."""
+import logging
 import subprocess
 import threading
 from pathlib import Path
@@ -7,6 +8,7 @@ import numpy as np
 
 from . import config
 
+log = logging.getLogger("transcribir")
 _modelo = None
 _lock = threading.Lock()
 
@@ -46,8 +48,12 @@ def cargar_audio(ruta: Path) -> np.ndarray:
     return np.frombuffer(proc.stdout, np.int16).astype(np.float32) / 32768.0
 
 
-def transcribir(ruta: Path) -> tuple[list[dict], str, float]:
-    """Devuelve (segmentos, idioma, duración en segundos)."""
+def transcribir(ruta: Path, personas: int | None = None) -> tuple[list[dict], str, float]:
+    """Devuelve (segmentos, idioma, duración en segundos).
+
+    Si está activo, además separa quién habla: cada segmento lleva "hablante" (0, 1, 2...).
+    personas: cuántas personas hablan, o None para adivinarlo.
+    """
     audio = cargar_audio(ruta)
     segmentos, info = modelo().transcribe(
         audio,
@@ -67,6 +73,13 @@ def transcribir(ruta: Path) -> tuple[list[dict], str, float]:
         if repetidas >= 2:  # la misma frase 3 veces seguidas o más es casi siempre un error
             continue
         resultado.append({"inicio": round(s.start, 2), "fin": round(s.end, 2), "texto": texto})
+    if config.HABLANTES_ACTIVO and resultado:
+        from . import hablantes
+
+        try:
+            resultado = hablantes.asignar(resultado, hablantes.turnos(audio, personas))
+        except Exception:  # si falla, la transcripción sirve igual, sin hablantes
+            log.exception("No se pudo separar quién habla en %s", ruta.name)
     return resultado, info.language, info.duration
 
 
@@ -76,11 +89,30 @@ def marca(seg: float) -> str:
     return f"{h:02}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
 
 
-def como_texto(segmentos: list[dict]) -> str:
-    return "\n".join(f"[{marca(s['inicio'])}] {s['texto']}" for s in segmentos)
+def quien(s: dict, nombres: dict | None = None) -> str | None:
+    """'Kamal' o 'Persona 1' según el hablante de la frase; None si no se separaron hablantes."""
+    h = s.get("hablante")
+    if h is None:
+        return None
+    return (nombres or {}).get(str(h)) or f"Persona {h + 1}"
 
 
-def como_srt(segmentos: list[dict]) -> str:
+def como_texto(segmentos: list[dict], nombres: dict | None = None) -> str:
+    """Una línea por frase; si hay hablantes, junta las frases seguidas de la misma persona."""
+    if not any("hablante" in s for s in segmentos):
+        return "\n".join(f"[{marca(s['inicio'])}] {s['texto']}" for s in segmentos)
+    lineas: list[str] = []
+    anterior = object()
+    for s in segmentos:
+        if s.get("hablante") == anterior:
+            lineas[-1] += " " + s["texto"]
+        else:
+            lineas.append(f"[{marca(s['inicio'])}] {quien(s, nombres)}: {s['texto']}")
+            anterior = s.get("hablante")
+    return "\n".join(lineas)
+
+
+def como_srt(segmentos: list[dict], nombres: dict | None = None) -> str:
     def t(seg: float) -> str:
         ms = int(round((seg - int(seg)) * 1000))
         h, resto = divmod(int(seg), 3600)
@@ -88,7 +120,9 @@ def como_srt(segmentos: list[dict]) -> str:
         return f"{h:02}:{m:02}:{s:02},{ms:03}"
 
     return "\n".join(
-        f"{i}\n{t(s['inicio'])} --> {t(s['fin'])}\n{s['texto']}\n" for i, s in enumerate(segmentos, 1)
+        f"{i}\n{t(s['inicio'])} --> {t(s['fin'])}\n"
+        + (f"{quien(s, nombres)}: " if s.get("hablante") is not None else "") + f"{s['texto']}\n"
+        for i, s in enumerate(segmentos, 1)
     )
 
 

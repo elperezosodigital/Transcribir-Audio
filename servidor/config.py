@@ -46,3 +46,7 @@ MODELO_RESUMEN = os.environ.get("MODELO_RESUMEN", "qwen2.5:7b")
 
 for carpeta in (DATOS, AUDIOS, CARPETA_CELULAR):
     carpeta.mkdir(parents=True, exist_ok=True)
+
+# Separar quién habla: "si" o "no". UMBRAL_HABLANTES más bajo = encuentra más personas distintas.
+HABLANTES_ACTIVO = os.environ.get("HABLANTES_ACTIVO", "si").lower() in ("si", "sí", "1", "true", "yes")
+UMBRAL_HABLANTES = float(os.environ.get("UMBRAL_HABLANTES", "0.7"))

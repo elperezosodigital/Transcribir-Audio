@@ -57,10 +57,41 @@ def _borrada(id_: int) -> bool:
     return not datos or datos["estado"] == "borrada"
 
 
+def solo_resumen(fila) -> bool:
+    """Ya está transcrita y solo hay que (re)hacer el resumen, p. ej. al cambiar de plantilla."""
+    return fila["estado"] == "resumiendo" and bool(fila["segmentos"]) and fila["segmentos"] != "[]"
+
+
+def resumir(id_: int) -> None:
+    """Resumen con la plantilla elegida y, a partir de él, el mapa mental."""
+    d = db.obtener(id_)
+    if not d or not d["segmentos"]:
+        db.actualizar(id_, estado="listo")
+        return
+    if not resumen.disponible():
+        db.actualizar(id_, estado="listo", error=f"Sin resumen: Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
+        return
+    texto = resumen.resumir(d["segmentos"], d["plantilla"], d["instrucciones"], d["hablantes"])
+    if _borrada(id_):
+        return
+    db.actualizar(id_, resumen=texto)
+    try:
+        mapa = resumen.mapa_mental(d["titulo"], texto)
+    except Exception:
+        log.exception("No se pudo armar el mapa mental de %s", d["titulo"])
+        mapa = None
+    if not _borrada(id_):
+        db.actualizar(id_, mapa=mapa, estado="listo", error=None)
+
+
 def procesar(fila) -> None:
     id_ = fila["id"]
     estado["trabajando_en"] = fila["titulo"]
     try:
+        if solo_resumen(fila):
+            resumir(id_)
+            return
+
         audio = fila["archivo_audio"]
         if not audio:
             db.actualizar(id_, estado="descargando")
@@ -74,20 +105,16 @@ def procesar(fila) -> None:
 
         db.actualizar(id_, estado="transcribiendo", error=None)
         inicio = time.time()
-        segmentos, idioma, duracion = transcribir(Path(audio))
+        segmentos, idioma, duracion = transcribir(Path(audio), fila["personas"])
         if _borrada(id_):
             return
-        db.actualizar(id_, segmentos=segmentos, idioma=idioma, duracion_seg=int(duracion),
-                      estado="resumiendo" if config.RESUMEN_ACTIVO else "listo")
+        # Al volver a transcribir, los nombres puestos a mano ya no corresponden a las mismas voces
+        db.actualizar(id_, segmentos=segmentos, idioma=idioma, duracion_seg=int(duracion), hablantes=None,
+                      mapa=None, estado="resumiendo" if config.RESUMEN_ACTIVO else "listo")
         log.info("Transcrita %s en %.0f s", fila["titulo"], time.time() - inicio)
 
         if config.RESUMEN_ACTIVO and segmentos:
-            if resumen.disponible():
-                texto = resumen.resumir(segmentos)
-                if not _borrada(id_):
-                    db.actualizar(id_, resumen=texto, estado="listo")
-            else:
-                db.actualizar(id_, estado="listo", error=f"Sin resumen: Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
+            resumir(id_)
         else:
             db.actualizar(id_, estado="listo")
     except Exception as e:
@@ -97,11 +124,43 @@ def procesar(fila) -> None:
         estado["trabajando_en"] = None
 
 
+# ---- Preguntas a una grabación: van en su propio hilo para no esperar a que termine la cola ----
+
+_hay_preguntas = threading.Event()
+
+
+def avisar_pregunta() -> None:
+    _hay_preguntas.set()
+
+
+def ciclo_preguntas() -> None:
+    for p in db.preguntas_pendientes():
+        if p["estado"] == "pensando":
+            db.actualizar_pregunta(p["id"], estado="pendiente")
+    while True:
+        for p in db.preguntas_pendientes():
+            d = db.obtener(p["reunion_id"])
+            if not d or d["estado"] == "borrada":
+                continue
+            db.actualizar_pregunta(p["id"], estado="pensando")
+            try:
+                if not resumen.disponible():
+                    raise RuntimeError(f"Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
+                anteriores = [q for q in db.preguntas(d["id"]) if q["estado"] == "listo" and q["id"] < p["id"]]
+                respuesta = resumen.responder(d, anteriores, p["pregunta"])
+                db.actualizar_pregunta(p["id"], respuesta=respuesta, estado="listo")
+            except Exception as e:
+                log.exception("No se pudo responder la pregunta %s", p["id"])
+                db.actualizar_pregunta(p["id"], respuesta=f"No se pudo responder: {e}"[:1000], estado="error")
+        _hay_preguntas.wait(60)
+        _hay_preguntas.clear()
+
+
 def ciclo() -> None:
     """Corre para siempre en un hilo aparte."""
     # Lo que quedó a medias si el server se apagó vuelve a empezar
     for fila in db.pendientes():
-        if fila["estado"] != "pendiente":
+        if fila["estado"] != "pendiente" and not solo_resumen(fila):
             db.actualizar(fila["id"], estado="pendiente")
     while True:
         errores = []

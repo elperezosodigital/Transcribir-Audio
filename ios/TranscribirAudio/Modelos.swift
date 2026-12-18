@@ -1,7 +1,14 @@
 import Foundation
+import SwiftUI
 
 enum EstadoReunion: String, Codable {
     case pendiente, descargando, transcribiendo, resumiendo, listo, error, borrada
+
+    /// Si el server agrega un estado nuevo, la app no se rompe: lo muestra como "en cola".
+    init(from decoder: Decoder) throws {
+        let valor = try decoder.singleValueContainer().decode(String.self)
+        self = EstadoReunion(rawValue: valor) ?? .pendiente
+    }
 
     var texto: String {
         switch self {
@@ -42,7 +49,40 @@ struct Segmento: Codable, Hashable, Identifiable {
     let inicio: Double
     let fin: Double
     let texto: String
+    /// 0, 1, 2... según quién habla (nil si el server no separó las voces)
+    let hablante: Int?
     var id: Double { inicio }
+}
+
+/// Un nodo del mapa mental: el tema central y sus ramas.
+struct NodoMapa: Codable, Identifiable {
+    var id = UUID()
+    let texto: String
+    let hijos: [NodoMapa]
+
+    enum CodingKeys: String, CodingKey { case texto, hijos }
+}
+
+struct Plantilla: Codable, Identifiable, Hashable {
+    let id: String
+    let nombre: String
+    let descripcion: String
+}
+
+struct PreguntaIA: Codable, Identifiable {
+    let id: Int
+    let pregunta: String
+    let respuesta: String?
+    let estado: String
+    var pendiente: Bool { estado == "pendiente" || estado == "pensando" }
+}
+
+enum ColoresHablantes {
+    static let lista: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .brown, .indigo]
+    static func color(_ hablante: Int?) -> Color {
+        guard let h = hablante else { return .secondary }
+        return lista[h % lista.count]
+    }
 }
 
 struct Reunion: Codable, Identifiable {
@@ -58,13 +98,26 @@ struct Reunion: Codable, Identifiable {
     let resumen: String?
     let creadaEn: String
     let tieneAudio: Bool
+    let hablantes: [String: String]?
+    let mapa: NodoMapa?
+    let plantilla: String?
+    let instrucciones: String?
+    let personas: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, origen, titulo, estado, error, idioma, segmentos, resumen
+        case id, origen, titulo, estado, error, idioma, segmentos, resumen, hablantes, mapa, plantilla, instrucciones, personas
         case grabadaEn = "grabada_en"
         case duracionSeg = "duracion_seg"
         case creadaEn = "creada_en"
         case tieneAudio = "tiene_audio"
+    }
+
+    /// Las voces que encontró el server, en orden: [0, 1, 2]
+    var listaHablantes: [Int] { Array(Set(segmentos.compactMap(\.hablante))).sorted() }
+
+    func nombre(de hablante: Int) -> String {
+        if let n = hablantes?[String(hablante)], !n.isEmpty { return n }
+        return "Persona \(hablante + 1)"
     }
 }
 

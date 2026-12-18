@@ -18,7 +18,12 @@ celular (subida desde la app o carpeta sincronizada)
 - Cada 10 minutos (configurable) revisa si hay grabaciones nuevas en Plaud y baja el audio.
 - También vigila una carpeta (`datos\celular`) por si tirás audios ahí.
 - Transcribe con Whisper, con la hora de cada frase.
-- Hace el resumen: resumen, temas, decisiones, tareas pendientes y dudas.
+- Separa quién habla ("Persona 1", "Persona 2"...) y desde la app le ponés nombre a cada voz.
+- Hace el resumen con la plantilla que elijas: reunión general, visita a obra, venta o cotización,
+  seguimiento de obra, nota de voz, entrevista, charla, o una personalizada escrita por vos.
+- Arma un mapa mental de la reunión.
+- Le podés hacer preguntas a una grabación ("¿qué medidas dio el cliente?") y responde la IA del server.
+- Exporta a PDF, Word, texto, Markdown y subtítulos, o comparte el audio.
 - Sirve todo por una API con clave para la app de iPhone, que además puede subir notas de voz.
 - Si se apaga a mitad de algo, al volver retoma lo pendiente.
 
@@ -107,10 +112,35 @@ Los audios que alguien tire en `datos\celular\<usuario>` se cargan a nombre de e
 3. Reiniciá el server. `CLAVE_API` ya no se usa; podés borrarla del `.env`.
 4. Actualizá la app desde TestFlight e iniciá sesión con tu usuario.
 
+## Actualizar el server
+
+En PowerShell, dentro de la carpeta del programa:
+
+```powershell
+git pull
+.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+Después reiniciá el server (o la PC). La base de datos se actualiza sola.
+
 ## Velocidad esperada (sin tarjeta de video)
 
 - Transcripción con `small`: una reunión de 1 hora tarda unos 5 minutos en un procesador de 4 núcleos.
-- Resumen con `qwen2.5:7b`: varios minutos más por reunión. Corre en segundo plano.
+- Separar quién habla: unos 5 minutos más por hora de audio.
+- Resumen y mapa mental con `qwen2.5:7b`: varios minutos más por reunión. Corre en segundo plano.
+- Preguntas a una grabación: la primera tarda unos minutos (la IA lee toda la transcripción); las
+  siguientes sobre la misma reunión salen más rápido.
+
+## Quién habla
+
+La separación de voces es automática (sherpa-onnx, corre en el procesador, sin cuentas ni pagos). La
+primera vez baja unos 45 MB de modelos de GitHub a `datos\modelos`. Si en una reunión juntó dos voces
+o separó de más, en la app andá a **Nombres de las personas** y elegí **Volver a separar las voces**
+indicando cuántas personas hablan. Para apagarla: `HABLANTES_ACTIVO=no` en el `.env`.
+
+Las reuniones que ya estaban transcritas no tienen hablantes: tocá **Volver a transcribir** en las
+que te interesen.
 
 ## API (la usa la app de iPhone)
 
@@ -127,7 +157,14 @@ reuniones de ese usuario.
 | GET | `/api/reuniones/{id}/audio` | El audio original |
 | POST | `/api/reuniones` | Subir un audio (multipart: `archivo`, `titulo` opcional) |
 | PATCH | `/api/reuniones/{id}` | Cambiar el título (`{"titulo": "..."}`) |
-| POST | `/api/reuniones/{id}/reprocesar` | Volver a transcribir |
+| POST | `/api/reuniones/{id}/reprocesar` | Volver a transcribir (opcional `{"personas": 3}` si sabés cuántos hablan) |
+| PATCH | `/api/reuniones/{id}` | También nombres de las voces: `{"hablantes": {"0": "Kamal"}}` |
+| GET | `/api/plantillas` | Plantillas de resumen disponibles |
+| POST | `/api/reuniones/{id}/resumen` | Rehacer resumen y mapa mental con otra plantilla (`{"plantilla": "visita_obra"}`) |
+| GET | `/api/reuniones/{id}/preguntas` | Preguntas hechas a la grabación y sus respuestas |
+| POST | `/api/reuniones/{id}/preguntas` | Preguntarle algo (`{"pregunta": "..."}`); la respuesta llega sola en un rato |
+| DELETE | `/api/reuniones/{id}/preguntas` | Borrar la charla |
+| GET | `/api/reuniones/{id}/exportar?formato=pdf&incluir=resumen,mapa,transcripcion` | Archivo PDF, docx, md o txt |
 | DELETE | `/api/reuniones/{id}` | Borrar |
 | POST | `/api/revisar` | Buscar grabaciones nuevas ya |
 | GET | `/api/estado` | Qué está haciendo el server |

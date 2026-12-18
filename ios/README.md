@@ -1,8 +1,13 @@
 # App de iPhone
 
 SwiftUI, iOS 17 o más nuevo. Muestra las reuniones que transcribe el server, con resumen,
-transcripción con tiempos (tocás una frase y el audio salta ahí), búsqueda, grabación desde el
-iPhone, subida de audios y un botón para pasarle la reunión a Claude por la hoja de compartir.
+transcripción con tiempos y quién habla (tocás una frase y el audio salta ahí), búsqueda, grabación
+desde el iPhone, subida de audios y un botón para pasarle la reunión a Claude por la hoja de compartir.
+
+Cada reunión tiene cuatro pestañas: **Resumen** (con botón para cambiar la plantilla), **Texto**
+(la transcripción), **Mapa** (mapa mental, se acerca pellizcando) y **Preguntar** (le hacés preguntas
+a la grabación y responde la IA del server). En el menú `…` están **Exportar** (PDF, Word, texto,
+Markdown, subtítulos o audio) y **Nombres de las personas**.
 
 ## Armar el proyecto en la Mac
 

@@ -13,12 +13,21 @@ struct DetalleView: View {
     @State private var reproductor = Reproductor()
     @State private var bajandoAudio = false
     @State private var buscarEnTexto = ""
+    @State private var mostrarHablantes = false
+    @State private var mostrarPlantillas = false
+    @State private var formatoPendiente: FormatoExportar?
+    @State private var archivo: ArchivoCompartido?
+    @State private var exportando = false
+    @State private var preguntarQueIncluir = false
+    @State private var recarga = 0
 
     var body: some View {
         VStack(spacing: 0) {
             Picker("", selection: $pestana) {
                 Text("Resumen").tag(0)
-                Text("Transcripción").tag(1)
+                Text("Texto").tag(1)
+                Text("Mapa").tag(2)
+                Text("Preguntar").tag(3)
             }
             .pickerStyle(.segmented)
             .padding()
@@ -31,7 +40,16 @@ struct DetalleView: View {
                 if let e = reunion.error, !e.isEmpty {
                     Text(e).font(.footnote).foregroundStyle(.orange).padding(.horizontal).padding(.bottom, 8)
                 }
-                if pestana == 0 { resumen(reunion) } else { transcripcion(reunion) }
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal).padding(.bottom, 8)
+                }
+                switch pestana {
+                case 0: resumen(reunion)
+                case 1: transcripcion(reunion)
+                case 2: mapa(reunion)
+                default:
+                    PreguntasView(id: id) { segundos in Task { await reproducir(desde: segundos) } }
+                }
                 if reunion.tieneAudio { barraAudio }
             } else if let error {
                 ContentUnavailableView("No se pudo cargar", systemImage: "exclamationmark.triangle", description: Text(error))
@@ -50,14 +68,41 @@ struct DetalleView: View {
                     }
                 }
                 Menu {
+                    Menu {
+                        ForEach(FormatoExportar.allCases) { f in
+                            if f != .audio || reunion?.tieneAudio == true {
+                                Button { elegirFormato(f) } label: { Label(f.nombre, systemImage: f.icono) }
+                            }
+                        }
+                    } label: { Label("Exportar", systemImage: "square.and.arrow.down") }
                     Button { UIPasteboard.general.string = textoCompleto } label: { Label("Copiar todo", systemImage: "doc.on.doc") }
                     ShareLink(item: promptParaClaude) { Label("Pasarle a Claude", systemImage: "sparkles") }
+                    Divider()
+                    Button { mostrarHablantes = true } label: { Label("Nombres de las personas", systemImage: "person.2") }
+                    Button { mostrarPlantillas = true } label: { Label("Plantilla del resumen", systemImage: "list.bullet.rectangle") }
                     Button { Task { await reprocesar() } } label: { Label("Volver a transcribir", systemImage: "arrow.clockwise") }
-                } label: { Image(systemName: "ellipsis.circle") }
-                .disabled(textoCompleto.isEmpty)
+                } label: {
+                    if exportando { ProgressView() } else { Image(systemName: "ellipsis.circle") }
+                }
+                .disabled(textoCompleto.isEmpty || exportando)
             }
         }
-        .task { await cargarHastaTerminar() }
+        .sheet(isPresented: $mostrarHablantes) {
+            if let reunion { HablantesView(reunion: reunion) { recarga += 1 } }
+        }
+        .sheet(isPresented: $mostrarPlantillas) {
+            if let reunion { PlantillasView(reunion: reunion) { recarga += 1 } }
+        }
+        .sheet(item: $archivo) { a in
+            HojaCompartir(elementos: [a.url]).ignoresSafeArea()
+        }
+        .confirmationDialog("¿Qué querés incluir?", isPresented: $preguntarQueIncluir, titleVisibility: .visible) {
+            Button("Todo") { exportarElegido("resumen,mapa,transcripcion") }
+            Button("Resumen y mapa mental") { exportarElegido("resumen,mapa") }
+            Button("Solo la transcripción") { exportarElegido("transcripcion") }
+            Button("Cancelar", role: .cancel) { formatoPendiente = nil }
+        }
+        .task(id: recarga) { await cargarHastaTerminar() }
         .onDisappear { reproductor.detener() }
     }
 
@@ -70,6 +115,23 @@ struct DetalleView: View {
     @ViewBuilder
     private func resumen(_ r: Reunion) -> some View {
         ScrollView {
+            if !r.segmentos.isEmpty {
+                HStack {
+                    Button { mostrarPlantillas = true } label: {
+                        Label(nombrePlantilla(r.plantilla), systemImage: "list.bullet.rectangle")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.bordered)
+                    if !r.listaHablantes.isEmpty {
+                        Button { mostrarHablantes = true } label: {
+                            Label("\(r.listaHablantes.count) personas", systemImage: "person.2").font(.footnote)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal)
+            }
             if let md = r.resumen, !md.isEmpty {
                 MarkdownView(texto: md).padding()
             } else {
@@ -83,21 +145,101 @@ struct DetalleView: View {
     private func transcripcion(_ r: Reunion) -> some View {
         let segmentos = buscarEnTexto.isEmpty ? r.segmentos
             : r.segmentos.filter { $0.texto.localizedCaseInsensitiveContains(buscarEnTexto) }
-        List(segmentos) { s in
+        List(Array(segmentos.enumerated()), id: \.element.id) { i, s in
             Button {
                 Task { await reproducir(desde: s.inicio) }
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(Formato.marca(s.inicio))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(reproductor.segmentoActual(en: r.segmentos)?.inicio == s.inicio ? Color.accentColor : .secondary)
-                    Text(s.texto).foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 4) {
+                    // El nombre aparece cuando cambia quién habla
+                    if let h = s.hablante, i == 0 || segmentos[i - 1].hablante != h {
+                        Text(r.nombre(de: h))
+                            .font(.caption.bold())
+                            .foregroundStyle(ColoresHablantes.color(h))
+                            .onTapGesture { mostrarHablantes = true }
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(Formato.marca(s.inicio))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(reproductor.segmentoActual(en: r.segmentos)?.inicio == s.inicio ? Color.accentColor : .secondary)
+                        Text(s.texto).foregroundStyle(.primary)
+                    }
                 }
             }
             .buttonStyle(.plain)
         }
         .listStyle(.plain)
         .searchable(text: $buscarEnTexto, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Buscar en la transcripción")
+    }
+
+    @ViewBuilder
+    private func mapa(_ r: Reunion) -> some View {
+        if let raiz = r.mapa {
+            MapaMentalView(raiz: raiz)
+        } else {
+            ContentUnavailableView(
+                "Sin mapa mental",
+                systemImage: "point.3.connected.trianglepath.dotted",
+                description: Text(r.estado.enProceso
+                    ? "El mapa aparece cuando el server termine el resumen."
+                    : "Elegí una plantilla de resumen (o la misma) y tocá Rehacer para armarlo.")
+            )
+        }
+    }
+
+    private func nombrePlantilla(_ id: String?) -> String {
+        switch id ?? "reunion" {
+        case "visita_obra": "Visita a obra"
+        case "venta": "Venta / cotización"
+        case "seguimiento": "Seguimiento de obra"
+        case "nota_voz": "Nota de voz"
+        case "entrevista": "Entrevista"
+        case "clase": "Charla"
+        case "personalizada": "Personalizada"
+        case "reunion": "Reunión general"
+        default: "Plantilla"
+        }
+    }
+
+    private func elegirFormato(_ f: FormatoExportar) {
+        if f.eligeContenido {
+            formatoPendiente = f
+            preguntarQueIncluir = true
+        } else {
+            Task { await exportar(f, incluir: "") }
+        }
+    }
+
+    private func exportarElegido(_ incluir: String) {
+        guard let f = formatoPendiente else { return }
+        formatoPendiente = nil
+        Task { await exportar(f, incluir: incluir) }
+    }
+
+    private func exportar(_ f: FormatoExportar, incluir: String) async {
+        exportando = true
+        defer { exportando = false }
+        let titulo = (reunion?.titulo ?? "Reunión").replacingOccurrences(of: "/", with: "-")
+        do {
+            let api = try API(ajustes: ajustes)
+            let url: URL
+            switch f {
+            case .audio:
+                let bajado = try await api.bajarAudio(id)
+                url = FileManager.default.temporaryDirectory.appending(path: "\(titulo).\(bajado.pathExtension)")
+                try? FileManager.default.removeItem(at: url)
+                try FileManager.default.copyItem(at: bajado, to: url)
+            case .srt:
+                url = try await api.bajarArchivo("api/reuniones/\(id)/srt", nombre: "\(titulo).srt")
+            default:
+                url = try await api.bajarArchivo(
+                    "api/reuniones/\(id)/exportar",
+                    consulta: [URLQueryItem(name: "formato", value: f.rawValue), URLQueryItem(name: "incluir", value: incluir)],
+                    nombre: "\(titulo).\(f.rawValue)")
+            }
+            archivo = ArchivoCompartido(url: url)
+        } catch {
+            self.error = "No se pudo exportar: \(error.localizedDescription)"
+        }
     }
 
     private var barraAudio: some View {

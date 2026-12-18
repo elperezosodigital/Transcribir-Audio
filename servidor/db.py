@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS usuarios (
     es_admin   INTEGER NOT NULL DEFAULT 0,
     creado_en  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS preguntas (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    reunion_id  INTEGER NOT NULL REFERENCES reuniones(id) ON DELETE CASCADE,
+    pregunta    TEXT NOT NULL,
+    respuesta   TEXT,
+    estado      TEXT NOT NULL DEFAULT 'pendiente',  -- pendiente | pensando | listo | error
+    creada_en   TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sesiones (
     token_hash TEXT PRIMARY KEY,
     usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
@@ -54,9 +62,18 @@ def conectar() -> sqlite3.Connection:
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(ESQUEMA)
     columnas = {f["name"] for f in con.execute("PRAGMA table_info(reuniones)")}
-    if "usuario_id" not in columnas:  # bases creadas antes de que hubiera usuarios
-        con.execute("ALTER TABLE reuniones ADD COLUMN usuario_id INTEGER REFERENCES usuarios(id)")
-        con.commit()
+    nuevas = {
+        "usuario_id": "INTEGER REFERENCES usuarios(id)",  # bases creadas antes de que hubiera usuarios
+        "hablantes": "TEXT",       # JSON: {"0": "Kamal", "1": "Hernán"} (nombres puestos a mano)
+        "personas": "INTEGER",     # cuántas personas hablan, si el usuario lo dijo; si no, se adivina
+        "plantilla": "TEXT",       # plantilla de resumen elegida (ver resumen.PLANTILLAS)
+        "instrucciones": "TEXT",   # pedido propio para la plantilla "personalizada"
+        "mapa": "TEXT",            # JSON del mapa mental: {"texto": ..., "hijos": [...]}
+    }
+    for nombre, tipo in nuevas.items():
+        if nombre not in columnas:
+            con.execute(f"ALTER TABLE reuniones ADD COLUMN {nombre} {tipo}")
+    con.commit()
     return con
 
 
@@ -81,8 +98,9 @@ def crear(usuario_id: int, origen: str, origen_id: str, titulo: str, grabada_en:
 
 
 def actualizar(id_: int, **campos) -> None:
-    if "segmentos" in campos and not isinstance(campos["segmentos"], str):
-        campos["segmentos"] = json.dumps(campos["segmentos"], ensure_ascii=False)
+    for clave in ("segmentos", "hablantes", "mapa"):
+        if clave in campos and campos[clave] is not None and not isinstance(campos[clave], str):
+            campos[clave] = json.dumps(campos[clave], ensure_ascii=False)
     campos["actualizada_en"] = _ahora()
     columnas = ", ".join(f"{k}=?" for k in campos)
     with _lock, _con:
@@ -106,7 +124,7 @@ def listar(usuario_id: int, buscar: str | None = None, limite: int = 200) -> lis
     args: list = [usuario_id]
     if buscar:
         sql += " AND (titulo LIKE ? OR segmentos LIKE ? OR resumen LIKE ?)"
-        args = [f"%{buscar}%"] * 3
+        args += [f"%{buscar}%"] * 3
     sql += " ORDER BY coalesce(grabada_en, creada_en) DESC LIMIT ?"
     args.append(limite)
     with _lock:
@@ -120,6 +138,8 @@ def obtener(id_: int) -> dict | None:
         return None
     datos = dict(fila)
     datos["segmentos"] = json.loads(datos["segmentos"]) if datos["segmentos"] else []
+    datos["hablantes"] = json.loads(datos["hablantes"]) if datos.get("hablantes") else {}
+    datos["mapa"] = json.loads(datos["mapa"]) if datos.get("mapa") else None
     return datos
 
 
@@ -127,8 +147,42 @@ def borrar(id_: int) -> dict | None:
     """Marca la reunión como borrada (no se elimina la fila para que Plaud no la vuelva a bajar)."""
     datos = obtener(id_)
     if datos:
-        actualizar(id_, estado="borrada", segmentos="[]", resumen=None)
+        actualizar(id_, estado="borrada", segmentos="[]", resumen=None, mapa=None)
+        with _lock, _con:
+            _con.execute("DELETE FROM preguntas WHERE reunion_id=?", (id_,))
     return datos
+
+
+# ---- Preguntas a una grabación ---------------------------------------------------------------
+
+def crear_pregunta(reunion_id: int, pregunta: str) -> int:
+    with _lock, _con:
+        return _con.execute("INSERT INTO preguntas (reunion_id, pregunta, creada_en) VALUES (?,?,?)",
+                            (reunion_id, pregunta, _ahora())).lastrowid
+
+
+def preguntas(reunion_id: int) -> list[dict]:
+    with _lock:
+        return [dict(f) for f in _con.execute(
+            "SELECT id, pregunta, respuesta, estado, creada_en FROM preguntas WHERE reunion_id=? ORDER BY id",
+            (reunion_id,))]
+
+
+def preguntas_pendientes() -> list[dict]:
+    with _lock:
+        return [dict(f) for f in _con.execute(
+            "SELECT * FROM preguntas WHERE estado IN ('pendiente','pensando') ORDER BY id")]
+
+
+def actualizar_pregunta(id_: int, **campos) -> None:
+    columnas = ", ".join(f"{k}=?" for k in campos)
+    with _lock, _con:
+        _con.execute(f"UPDATE preguntas SET {columnas} WHERE id=?", (*campos.values(), id_))
+
+
+def borrar_preguntas(reunion_id: int) -> None:
+    with _lock, _con:
+        _con.execute("DELETE FROM preguntas WHERE reunion_id=?", (reunion_id,))
 
 
 # ---- Usuarios y sesiones ---------------------------------------------------------------------

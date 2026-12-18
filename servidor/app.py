@@ -2,6 +2,7 @@
 
 Iniciar:  python -m servidor.app
 """
+import json
 import logging
 import re
 import shutil
@@ -10,15 +11,16 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 from typing import Annotated
 
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import config, db, plaud, procesar
-from .transcribir import como_srt, como_texto
+from . import config, db, exportar, plaud, procesar, resumen
+from .transcribir import como_srt
 
 log = logging.getLogger("app")
 app = FastAPI(title="Transcribir Audio", version="1.0")
@@ -107,19 +109,90 @@ def obtener(id_: int, usuario: Usuario):
     return datos
 
 
+TODO_INCLUIDO = {"resumen", "mapa", "transcripcion"}
+
+
 @app.get("/api/reuniones/{id_}/texto", response_class=PlainTextResponse)
 def texto(id_: int, usuario: Usuario):
-    d = _reunion(id_, usuario)
-    partes = [f"# {d['titulo']}"]
-    if d["resumen"]:
-        partes.append(d["resumen"])
-    partes.append("## Transcripción\n\n" + como_texto(d["segmentos"]))
-    return "\n\n".join(partes)
+    return exportar.markdown(_reunion(id_, usuario), TODO_INCLUIDO)
 
 
 @app.get("/api/reuniones/{id_}/srt", response_class=PlainTextResponse)
 def srt(id_: int, usuario: Usuario):
-    return como_srt(_reunion(id_, usuario)["segmentos"])
+    d = _reunion(id_, usuario)
+    return como_srt(d["segmentos"], d["hablantes"])
+
+
+@app.get("/api/reuniones/{id_}/exportar")
+def exportar_reunion(id_: int, usuario: Usuario, formato: str = "pdf", incluir: str = "resumen,mapa,transcripcion"):
+    """formato: pdf | docx | md | txt. incluir: partes separadas por coma (resumen, mapa, transcripcion)."""
+    if formato not in exportar.FORMATOS:
+        raise HTTPException(400, "Formato no soportado. Usá pdf, docx, md o txt.")
+    partes = {p.strip() for p in incluir.split(",")} & TODO_INCLUIDO or TODO_INCLUIDO
+    d = _reunion(id_, usuario)
+    tipo, extension = exportar.FORMATOS[formato]
+    nombre = exportar.nombre_archivo(d["titulo"], extension)
+    return Response(
+        exportar.exportar(d, formato, partes), media_type=tipo,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(nombre)}"},
+    )
+
+
+@app.get("/api/plantillas")
+def plantillas(usuario: Usuario):
+    return [{"id": k, "nombre": v["nombre"], "descripcion": v["descripcion"]} for k, v in resumen.PLANTILLAS.items()]
+
+
+class PedidoResumen(BaseModel):
+    plantilla: str
+    instrucciones: str | None = None
+
+
+@app.post("/api/reuniones/{id_}/resumen")
+def rehacer_resumen(id_: int, pedido: PedidoResumen, usuario: Usuario):
+    """Vuelve a hacer el resumen (y el mapa mental) con otra plantilla, sin volver a transcribir."""
+    d = _reunion(id_, usuario)
+    if pedido.plantilla not in resumen.PLANTILLAS:
+        raise HTTPException(400, "No existe esa plantilla")
+    if pedido.plantilla == "personalizada" and not (pedido.instrucciones or "").strip():
+        raise HTTPException(400, "Escribí qué querés que saque el resumen")
+    if not d["segmentos"] or d["estado"] in ("pendiente", "descargando", "transcribiendo"):
+        raise HTTPException(409, "Esperá a que termine de transcribirse")
+    db.actualizar(id_, plantilla=pedido.plantilla, instrucciones=(pedido.instrucciones or "").strip()[:2000] or None,
+                  estado="resumiendo", error=None)
+    procesar.avisar_trabajo_nuevo()
+    return {"ok": True}
+
+
+class Pregunta(BaseModel):
+    pregunta: str
+
+
+@app.get("/api/reuniones/{id_}/preguntas")
+def ver_preguntas(id_: int, usuario: Usuario):
+    _reunion(id_, usuario)
+    return db.preguntas(id_)
+
+
+@app.post("/api/reuniones/{id_}/preguntas", status_code=201)
+def preguntar(id_: int, p: Pregunta, usuario: Usuario):
+    """Le hace una pregunta a la grabación. La respuesta tarda: la app consulta hasta que esté lista."""
+    d = _reunion(id_, usuario)
+    if not d["segmentos"]:
+        raise HTTPException(409, "Esta reunión todavía no tiene transcripción")
+    texto_ = p.pregunta.strip()
+    if not texto_:
+        raise HTTPException(400, "Escribí una pregunta")
+    nuevo = db.crear_pregunta(id_, texto_[:2000])
+    procesar.avisar_pregunta()
+    return {"id": nuevo}
+
+
+@app.delete("/api/reuniones/{id_}/preguntas")
+def borrar_preguntas(id_: int, usuario: Usuario):
+    _reunion(id_, usuario)
+    db.borrar_preguntas(id_)
+    return {"ok": True}
 
 
 @app.get("/api/reuniones/{id_}/audio")
@@ -164,20 +237,52 @@ def subir(usuario: Usuario, archivo: UploadFile = File(...), titulo: str | None 
 
 
 class Cambios(BaseModel):
-    titulo: str
+    titulo: str | None = None
+    hablantes: dict[str, str] | None = None  # {"0": "Kamal", "1": "Hernán"}; un nombre vacío vuelve a "Persona N"
 
 
 @app.patch("/api/reuniones/{id_}")
 def renombrar(id_: int, cambios: Cambios, usuario: Usuario):
-    _reunion(id_, usuario)
-    db.actualizar(id_, titulo=cambios.titulo.strip()[:200])
+    d = _reunion(id_, usuario)
+    campos = {}
+    if cambios.titulo is not None and cambios.titulo.strip():
+        campos["titulo"] = cambios.titulo.strip()[:200]
+    if cambios.hablantes is not None:
+        nombres = dict(d["hablantes"])
+        resumen_, mapa = d["resumen"] or "", json.dumps(d["mapa"], ensure_ascii=False) if d["mapa"] else ""
+        for clave, nombre in cambios.hablantes.items():
+            if not clave.isdigit():
+                raise HTTPException(400, "Hablante inválido")
+            anterior = nombres.get(clave) or f"Persona {int(clave) + 1}"
+            nombre = nombre.replace("\\", "").replace('"', "'").strip()[:60]
+            if nombre:
+                nombres[clave] = nombre
+            else:
+                nombres.pop(clave, None)
+            nuevo = nombres.get(clave) or f"Persona {int(clave) + 1}"
+            # El resumen y el mapa ya escritos también pasan a decir el nombre nuevo
+            patron = re.compile(rf"(?<!\w){re.escape(anterior)}(?![\w])")
+            resumen_ = patron.sub(lambda _: nuevo, resumen_)
+            mapa = patron.sub(lambda _: nuevo, mapa)
+        campos["hablantes"] = nombres
+        if d["resumen"]:
+            campos["resumen"] = resumen_
+        if d["mapa"]:
+            campos["mapa"] = mapa
+    if campos:
+        db.actualizar(id_, **campos)
     return {"ok": True}
 
 
+class Reproceso(BaseModel):
+    personas: int | None = None  # cuántas personas hablan; None = que lo adivine
+
+
 @app.post("/api/reuniones/{id_}/reprocesar")
-def reprocesar(id_: int, usuario: Usuario):
+def reprocesar(id_: int, usuario: Usuario, cuerpo: Reproceso | None = None):
     _reunion(id_, usuario)
-    db.actualizar(id_, estado="pendiente", error=None)
+    personas = cuerpo.personas if cuerpo and cuerpo.personas and 1 <= cuerpo.personas <= 20 else None
+    db.actualizar(id_, estado="pendiente", error=None, personas=personas)
     procesar.avisar_trabajo_nuevo()
     return {"ok": True}
 
@@ -206,6 +311,7 @@ def main() -> None:
     if not db.usuarios():
         sys.exit("Todavía no hay usuarios. Creá el tuyo con:\n  python -m servidor.usuarios crear <usuario>")
     threading.Thread(target=procesar.ciclo, daemon=True, name="ciclo").start()
+    threading.Thread(target=procesar.ciclo_preguntas, daemon=True, name="preguntas").start()
     uvicorn.run(app, host=config.HOST, port=config.PUERTO, log_level="warning")
 
 
