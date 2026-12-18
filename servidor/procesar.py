@@ -4,7 +4,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, db, extraer, plaud, resumen, vocabulario
+from . import config, db, extraer, hablantes as voces, plaud, preguntar_todo, resumen, vocabulario
 from .transcribir import transcribir
 
 log = logging.getLogger("procesar")
@@ -94,6 +94,10 @@ def resumir(id_: int) -> None:
 def apuntes(d: dict) -> str:
     """Notas y momentos marcados por el usuario, para que el resumen los tenga en cuenta."""
     partes = []
+    cliente = db.cliente(d.get("cliente_id"), d.get("usuario_id")) if d.get("cliente_id") else None
+    if cliente and (cliente.get("instrucciones") or "").strip():
+        partes.append(f"INSTRUCCIONES PARA LAS REUNIONES CON {cliente['nombre'].upper()} (seguilas):\n"
+                      + cliente["instrucciones"].strip()[:2000])
     if (d.get("notas") or "").strip():
         partes.append("NOTAS QUE ESCRIBIÓ EL USUARIO (son confiables; usalas para completar y corregir nombres):\n"
                       + d["notas"].strip()[:3000])
@@ -132,12 +136,16 @@ def procesar(fila) -> None:
         db.actualizar(id_, estado="transcribiendo", error=None)
         inicio = time.time()
         idioma_fijo, palabras, reemplazos = ajustes_de_transcripcion(fila)
-        segmentos, idioma, duracion = transcribir(Path(audio), fila["personas"], idioma_fijo, palabras)
+        huellas: dict = {}
+        segmentos, idioma, duracion = transcribir(Path(audio), fila["personas"], idioma_fijo, palabras, huellas)
         segmentos, _ = vocabulario.corregir_segmentos(segmentos, reemplazos)
+        # Las voces que ya conoce (porque les pusiste nombre antes) salen con su nombre
+        nombres = voces.reconocer(huellas, db.voces_conocidas(fila["usuario_id"]), config.UMBRAL_VOZ) if huellas else {}
         if _borrada(id_):
             return
         # Al volver a transcribir, los nombres puestos a mano ya no corresponden a las mismas voces
-        db.actualizar(id_, segmentos=segmentos, idioma=idioma, duracion_seg=int(duracion), hablantes=None,
+        db.actualizar(id_, segmentos=segmentos, idioma=idioma, duracion_seg=int(duracion), hablantes=nombres or None,
+                      voces=huellas or None,
                       mapa=None, puntos_estado=None, estado="resumiendo" if config.RESUMEN_ACTIVO else "listo")
         log.info("Transcrita %s en %.0f s", fila["titulo"], time.time() - inicio)
 
@@ -165,6 +173,9 @@ def ciclo_preguntas() -> None:
     for p in db.preguntas_pendientes():
         if p["estado"] == "pensando":
             db.actualizar_pregunta(p["id"], estado="pendiente")
+    for p in db.preguntas_generales_pendientes():
+        if p["estado"] == "pensando":
+            db.actualizar_pregunta_general(p["id"], estado="pendiente")
     while True:
         for p in db.preguntas_pendientes():
             d = db.obtener(p["reunion_id"])
@@ -180,8 +191,42 @@ def ciclo_preguntas() -> None:
             except Exception as e:
                 log.exception("No se pudo responder la pregunta %s", p["id"])
                 db.actualizar_pregunta(p["id"], respuesta=f"No se pudo responder: {e}"[:1000], estado="error")
+        for p in db.preguntas_generales_pendientes():
+            db.actualizar_pregunta_general(p["id"], estado="pensando")
+            try:
+                if not resumen.disponible():
+                    raise RuntimeError(f"Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
+                respuesta, fuentes = preguntar_todo.responder(p["usuario_id"], p["pregunta"])
+                db.actualizar_pregunta_general(p["id"], respuesta=respuesta, fuentes=fuentes, estado="listo")
+            except Exception as e:
+                log.exception("No se pudo responder la pregunta general %s", p["id"])
+                db.actualizar_pregunta_general(p["id"], respuesta=f"No se pudo responder: {e}"[:1000], estado="error")
         _hay_preguntas.wait(60)
         _hay_preguntas.clear()
+
+
+_limpieza = {"ultima": 0.0}
+
+
+def borrar_audio(id_: int, ruta: str | None) -> bool:
+    """Borra el audio de una reunión y se queda con el texto. Solo toca archivos de datos/audios:
+    lo que tiraste en tu carpeta del celular no se borra. Devuelve si lo borró."""
+    if not ruta:
+        return False
+    archivo = Path(ruta)
+    if not archivo.resolve().is_relative_to(config.AUDIOS.resolve()):
+        return False
+    archivo.unlink(missing_ok=True)
+    archivo.with_name(archivo.name + ".m4a").unlink(missing_ok=True)  # la copia para el iPhone
+    db.actualizar(id_, archivo_audio=None)
+    return True
+
+
+def borrar_audios_viejos(dias: int) -> int:
+    borrados = sum(borrar_audio(r["id"], r["archivo_audio"]) for r in db.audios_viejos(dias))
+    if borrados:
+        log.info("Borrados %s audios de más de %s días (el texto queda)", borrados, dias)
+    return borrados
 
 
 def ciclo() -> None:
@@ -211,5 +256,8 @@ def ciclo() -> None:
                 estado["trabajando_en"] = None
             else:
                 db.actualizar(id_, puntos_estado="error")
+        if config.DIAS_GUARDAR_AUDIO > 0 and time.time() - _limpieza["ultima"] > 24 * 3600:
+            _limpieza["ultima"] = time.time()
+            borrar_audios_viejos(config.DIAS_GUARDAR_AUDIO)
         _despertar.wait(config.MINUTOS_ENTRE_REVISIONES * 60)
         _despertar.clear()

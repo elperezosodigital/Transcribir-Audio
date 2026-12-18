@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import buscar as buscador, config, db, exportar, plaud, procesar, resumen, vocabulario
+from . import buscar as buscador, config, db, exportar, hablantes, plaud, procesar, resumen, vocabulario
 from .transcribir import como_srt
 
 log = logging.getLogger("app")
@@ -106,7 +106,9 @@ def listar(usuario: Usuario, buscar: str | None = None, cliente: int | None = No
 def obtener(id_: int, usuario: Usuario):
     datos = _reunion(id_, usuario)
     datos["tiene_audio"] = bool(datos.pop("archivo_audio", None))
+    datos["voces_reconocibles"] = sorted(datos.pop("voces", None) or {})  # qué voces tienen huella (sin los números)
     datos["puntos"] = db.puntos(id_)
+    datos["fotos"] = db.fotos(id_)
     datos["cliente"] = (db.cliente(datos["cliente_id"], usuario["id"]) or {}).get("nombre")
     return datos
 
@@ -295,6 +297,8 @@ def renombrar(id_: int, cambios: Cambios, usuario: Usuario):
             else:
                 nombres.pop(clave, None)
             nuevo = nombres.get(clave) or f"Persona {int(clave) + 1}"
+            if nombre and nuevo != anterior:
+                _aprender_voz(usuario["id"], nombre, d["voces"].get(clave))
             # El resumen y el mapa ya escritos también pasan a decir el nombre nuevo
             patron = re.compile(rf"(?<!\w){re.escape(anterior)}(?![\w])")
             resumen_ = patron.sub(lambda _: nuevo, resumen_)
@@ -319,6 +323,27 @@ def renombrar(id_: int, cambios: Cambios, usuario: Usuario):
     return {"ok": True}
 
 
+def _aprender_voz(usuario_id: int, nombre: str, vector: list[float] | None) -> None:
+    """Al ponerle nombre a una voz, el server guarda su huella para reconocerla en las próximas grabaciones."""
+    if not vector or not config.RECORDAR_VOCES:
+        return
+    anterior = next((v for v in db.voces_conocidas(usuario_id) if v["nombre"] == nombre), None)
+    muestras = anterior["muestras"] if anterior else 0
+    db.guardar_voz(usuario_id, nombre, hablantes.promediar(anterior and anterior["vector"], muestras, vector), muestras + 1)
+
+
+@app.get("/api/voces")
+def voces_conocidas(usuario: Usuario):
+    """Las personas cuya voz el server ya reconoce sola."""
+    return db.nombres_de_voces(usuario["id"])
+
+
+@app.delete("/api/voces/{nombre}")
+def olvidar_voz(nombre: str, usuario: Usuario):
+    db.olvidar_voz(usuario["id"], nombre)
+    return {"ok": True}
+
+
 class Reproceso(BaseModel):
     personas: int | None = None  # cuántas personas hablan; None = que lo adivine
 
@@ -337,6 +362,8 @@ def borrar(id_: int, usuario: Usuario):
     d = _reunion(id_, usuario)
     if d["archivo_audio"] and d["origen"] == "subida":
         Path(d["archivo_audio"]).unlink(missing_ok=True)
+    for archivo in db.archivos_de_fotos(id_):
+        (config.FOTOS / archivo).unlink(missing_ok=True)
     db.borrar(id_)
     return {"ok": True}
 
@@ -511,6 +538,7 @@ class DatosCliente(BaseModel):
     notas: str | None = None
     idioma: str | None = None    # "es", "en" o "" para detectar solo
     palabras: str | None = None  # nombres y términos de este cliente, uno por línea
+    instrucciones: str | None = None  # qué tiene que tener en cuenta el resumen con este cliente
 
 
 def _cliente(id_: int, usuario: dict) -> dict:
@@ -530,6 +558,8 @@ def _campos_cliente(d: DatosCliente) -> dict:
         if d.idioma not in ("", "es", "en"):
             raise HTTPException(400, "El idioma tiene que ser es, en o vacío")
         campos["idioma"] = d.idioma or None
+    if d.instrucciones is not None:
+        campos["instrucciones"] = d.instrucciones.strip()[:2000] or None
     if d.palabras is not None:
         campos["palabras"] = "\n".join(vocabulario.lista(d.palabras))[:2000] or None
     return campos
@@ -579,6 +609,117 @@ def borrar_cliente(id_: int, usuario: Usuario):
     _cliente(id_, usuario)
     db.borrar_cliente(id_)
     return {"ok": True}
+
+
+# ---- Fotos ------------------------------------------------------------------------------------
+
+EXTENSIONES_FOTO = {".jpg", ".jpeg", ".png", ".heic", ".webp"}
+
+
+@app.post("/api/reuniones/{id_}/fotos", status_code=201)
+def subir_foto(id_: int, usuario: Usuario, archivo: UploadFile = File(...), seg: float | None = Form(None),
+               nota: str | None = Form(None)):
+    """Una foto de la obra (pizarrón, etiqueta de un material, medida), con el minuto de la grabación en que se sacó."""
+    _reunion(id_, usuario)
+    extension = Path(archivo.filename or "foto.jpg").suffix.lower()
+    if extension not in EXTENSIONES_FOTO:
+        raise HTTPException(400, "Formato de foto no soportado")
+    nombre = f"{id_}_{int(time.time() * 1000)}{extension}"
+    with open(config.FOTOS / nombre, "wb") as f:
+        shutil.copyfileobj(archivo.file, f)
+    nuevo = db.crear_foto(id_, usuario["id"], nombre, seg if seg is not None and seg >= 0 else None,
+                          (nota or "").strip()[:300] or None)
+    return {"id": nuevo}
+
+
+@app.get("/api/fotos/{id_}")
+def ver_foto(id_: int, usuario: Usuario):
+    f = db.foto(id_, usuario["id"])
+    if not f or not (config.FOTOS / f["archivo"]).exists():
+        raise HTTPException(404, "No existe esa foto")
+    return FileResponse(config.FOTOS / f["archivo"])
+
+
+@app.delete("/api/fotos/{id_}")
+def borrar_foto(id_: int, usuario: Usuario):
+    f = db.foto(id_, usuario["id"])
+    if not f:
+        raise HTTPException(404, "No existe esa foto")
+    (config.FOTOS / f["archivo"]).unlink(missing_ok=True)
+    db.borrar_foto(id_)
+    return {"ok": True}
+
+
+# ---- Preguntas sobre todas las grabaciones ----------------------------------------------------
+
+@app.get("/api/preguntas")
+def ver_preguntas_generales(usuario: Usuario):
+    return db.preguntas_generales(usuario["id"])
+
+
+@app.post("/api/preguntas", status_code=201)
+def preguntar_en_todo(p: Pregunta, usuario: Usuario):
+    """Pregunta sobre todas tus grabaciones juntas. La respuesta llega sola en unos minutos."""
+    texto_ = p.pregunta.strip()
+    if not texto_:
+        raise HTTPException(400, "Escribí una pregunta")
+    nuevo = db.crear_pregunta_general(usuario["id"], texto_[:2000])
+    procesar.avisar_pregunta()
+    return {"id": nuevo}
+
+
+@app.delete("/api/preguntas")
+def borrar_preguntas_generales(usuario: Usuario):
+    db.borrar_preguntas_generales(usuario["id"])
+    return {"ok": True}
+
+
+# ---- Audios: borrar el audio y quedarse con el texto, o unir varias grabaciones ---------------
+
+@app.delete("/api/reuniones/{id_}/audio")
+def borrar_solo_audio(id_: int, usuario: Usuario):
+    d = _reunion(id_, usuario)
+    if d["estado"] != "listo":
+        raise HTTPException(409, "Esperá a que termine de procesarse")
+    if not procesar.borrar_audio(id_, d["archivo_audio"]):
+        raise HTTPException(409, "Este audio no está guardado por el server (o ya se borró)")
+    return {"ok": True}
+
+
+class Union(BaseModel):
+    ids: list[int]
+    titulo: str | None = None
+
+
+@app.post("/api/reuniones/unir", status_code=201)
+def unir(u: Union, usuario: Usuario):
+    """Une varias grabaciones (por ejemplo una visita que quedó partida en dos) en una nueva, en el orden dado.
+    Las originales no se tocan."""
+    if len(u.ids) < 2 or len(u.ids) > 10 or len(set(u.ids)) != len(u.ids):
+        raise HTTPException(400, "Elegí entre 2 y 10 grabaciones distintas")
+    partes = [_reunion(i, usuario) for i in u.ids]
+    audios = [Path(d["archivo_audio"]) for d in partes if d["archivo_audio"]]
+    if len(audios) != len(partes) or not all(a.exists() for a in audios):
+        raise HTTPException(409, "Alguna de esas grabaciones no tiene el audio en el server")
+    destino = config.AUDIOS / f"union_{usuario['usuario'].lower()}_{int(time.time())}.m4a"
+    entradas = [arg for a in audios for arg in ("-i", str(a))]
+    filtro = "".join(f"[{i}:a]" for i in range(len(audios))) + f"concat=n={len(audios)}:v=0:a=1"
+    proc = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *entradas, "-filter_complex", filtro,
+                           "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "64k", str(destino)], capture_output=True)
+    if proc.returncode != 0:
+        destino.unlink(missing_ok=True)
+        raise HTTPException(500, "No se pudieron unir los audios")
+    titulo = (u.titulo or "").strip()[:200] or f"{partes[0]['titulo']} (unida)"
+    nuevo = db.crear(usuario["id"], "subida", f"subida:{destino.name}", titulo, partes[0]["grabada_en"], None, str(destino))
+    # las marcas se corren según dónde empieza cada parte; las notas se juntan
+    marcas, desde = [], 0.0
+    for d in partes:
+        marcas += [{"seg": m["seg"] + desde, "nota": m["nota"]} for m in d["marcas"]]
+        desde += d["duracion_seg"] or (d["segmentos"][-1]["fin"] if d["segmentos"] else 0)
+    notas = "\n\n".join(d["notas"] for d in partes if d["notas"])
+    db.actualizar(nuevo, marcas=_marcas(marcas), notas=notas or None, cliente_id=partes[0]["cliente_id"])
+    procesar.avisar_trabajo_nuevo()
+    return {"id": nuevo}
 
 
 def main() -> None:

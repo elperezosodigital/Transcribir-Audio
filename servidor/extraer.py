@@ -35,11 +35,13 @@ ESQUEMA = {
         "capitulos": {"type": "array", "items": {"type": "object", "properties": {"titulo": _TEXTO, "linea": _LINEA},
                                                  "required": ["titulo", "linea"]}},
         "datos": {"type": "object", "properties": {
-            "direccion": _TEXTO, "presupuesto": _TEXTO, "plazos": _TEXTO,
+            "cliente": _TEXTO, "direccion": _TEXTO, "presupuesto": _TEXTO, "precio_acordado": _TEXTO,
+            "plazos": _TEXTO, "proxima_visita": _TEXTO,
             "ambientes": {"type": "array", "items": _TEXTO},
             "materiales": {"type": "array", "items": _TEXTO},
             "medidas": {"type": "array", "items": _TEXTO}},
-            "required": ["direccion", "presupuesto", "plazos", "ambientes", "materiales", "medidas"]},
+            "required": ["cliente", "direccion", "presupuesto", "precio_acordado", "plazos", "proxima_visita",
+                         "ambientes", "materiales", "medidas"]},
     },
     "required": ["tareas", "decisiones", "preguntas", "fechas", "capitulos", "datos"],
 }
@@ -55,7 +57,7 @@ Respondé SOLO con JSON, con los textos en español (aunque la grabación esté 
 - "preguntas": dudas que quedaron abiertas o cosas a confirmar.
 - "fechas": citas, visitas, entregas o vencimientos con día concreto. "fecha" en AAAA-MM-DD, "hora" en HH:MM de 24 horas o "".
 - "capitulos": los temas grandes de este tramo en el orden en que se hablaron (entre 1 y 5), con "titulo" de 2 a 6 palabras y "linea" donde empieza.
-- "datos": "direccion" de la obra, "presupuesto" (montos y forma de pago), "plazos" (inicio, duración o entrega), "ambientes" (cocina, baño...), "materiales" (con marca, color o modelo) y "medidas" (qué mide cuánto). Dejá "" o [] lo que no se haya dicho.
+- "datos": "cliente" (nombre del cliente si se dice), "direccion" de la obra, "presupuesto" (lo que el cliente quiere gastar y forma de pago), "precio_acordado" (el precio que quedó cerrado, solo si se cerró uno), "plazos" (inicio, duración o entrega), "proxima_visita" (cuándo se vuelven a ver), "ambientes" (cocina, baño...), "materiales" (con marca, color o modelo) y "medidas" (qué mide cuánto). Dejá "" o [] lo que no se haya dicho.
 
 En cada punto, "linea" es el número de la línea de la transcripción de donde sale.
 Reglas: no inventes nada; si algo no está, dejá la lista vacía. No repitas el mismo punto. Frases cortas.
@@ -145,7 +147,8 @@ class _Junta:
         self.desde = _dia(reunion)
         self.puntos: list[dict] = []
         self.capitulos: list[dict] = []
-        self.datos: dict = {"direccion": "", "presupuesto": "", "plazos": "", "ambientes": [], "materiales": [], "medidas": []}
+        self.datos: dict = {"cliente": "", "direccion": "", "presupuesto": "", "precio_acordado": "", "plazos": "",
+                            "proxima_visita": "", "ambientes": [], "materiales": [], "medidas": []}
         self._vistos: set[tuple[str, str]] = set()
 
     def _inicio(self, linea) -> float | None:
@@ -159,7 +162,14 @@ class _Junta:
         if not texto or clave in self._vistos:
             return
         self._vistos.add(clave)
-        self.puntos.append({"tipo": tipo, "texto": texto, "inicio": self._inicio(linea), **otros})
+        self.puntos.append({"tipo": tipo, "texto": texto, "inicio": self._inicio(linea), "cita": self._cita(linea), **otros})
+
+    def _cita(self, linea) -> str | None:
+        """La frase exacta de la transcripción de donde sale el punto, para poder verificarlo."""
+        try:
+            return self.segmentos[int(linea)]["texto"][:400]
+        except (ValueError, TypeError, IndexError):
+            return None
 
     def sumar(self, crudo: dict) -> None:
         def lista(clave):
@@ -184,7 +194,7 @@ class _Junta:
             if titulo and inicio is not None:
                 self.capitulos.append({"inicio": inicio, "titulo": titulo})
         datos = crudo.get("datos") if isinstance(crudo.get("datos"), dict) else {}
-        for clave in ("direccion", "presupuesto", "plazos"):
+        for clave in ("cliente", "direccion", "presupuesto", "precio_acordado", "plazos", "proxima_visita"):
             valor = _corto(datos.get(clave), 400)
             if valor and valor.lower() not in self.datos[clave].lower():
                 self.datos[clave] = (self.datos[clave] + "; " + valor).strip("; ")

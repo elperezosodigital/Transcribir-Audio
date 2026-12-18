@@ -103,3 +103,65 @@ def asignar(segmentos: list[dict], turnos_: list[tuple[float, float, int]]) -> l
             s["hablante"] = min(turnos_, key=lambda t: min(abs(t[0] - medio), abs(t[1] - medio)))[2]
     return segmentos
 
+
+
+# ---- Recordar las voces de siempre -----------------------------------------------------------
+# De cada persona que aparece en una grabación se guarda una "huella de voz" (un vector de números).
+# Cuando le ponés nombre a esa voz en la app, el server la recuerda, y en las grabaciones siguientes
+# reconoce sola a esa persona si la voz se parece lo suficiente.
+
+MAX_SEGUNDOS_HUELLA = 60  # con un minuto de voz alcanza; más solo hace más lento el cálculo
+
+
+def huellas(audio: np.ndarray, turnos_: list[tuple[float, float, int]]) -> dict[str, list[float]]:
+    """Una huella de voz por hablante: {"0": [...], "1": [...]}."""
+    import sherpa_onnx
+
+    _, embedding = _modelos()
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding)))
+    por_hablante: dict[int, list[np.ndarray]] = {}
+    segundos: dict[int, float] = {}
+    for inicio, fin, quien in turnos_:
+        if fin - inicio < 1.0 or segundos.get(quien, 0) >= MAX_SEGUNDOS_HUELLA:
+            continue  # los turnos muy cortos suelen mezclar voces
+        por_hablante.setdefault(quien, []).append(audio[int(inicio * 16000):int(fin * 16000)])
+        segundos[quien] = segundos.get(quien, 0) + fin - inicio
+    salida = {}
+    for quien, partes in por_hablante.items():
+        if segundos[quien] < 3:  # muy poca voz para una huella confiable
+            continue
+        stream = extractor.create_stream()
+        stream.accept_waveform(sample_rate=16000, waveform=np.concatenate(partes).astype(np.float32))
+        stream.input_finished()
+        vector = np.array(extractor.compute(stream), dtype=np.float32)
+        salida[str(quien)] = [round(float(x), 5) for x in vector / (np.linalg.norm(vector) or 1)]
+    return salida
+
+
+def _normal(v) -> np.ndarray:
+    v = np.asarray(v, dtype=np.float32)
+    return v / (np.linalg.norm(v) or 1)
+
+
+def reconocer(huellas_: dict[str, list[float]], conocidas: list[dict], umbral: float) -> dict[str, str]:
+    """Pone nombre a las voces que se parecen a una ya conocida: {"0": "Hernán"}.
+    conocidas: [{"nombre": "Hernán", "vector": [...]}]. Cada nombre se usa una sola vez por grabación."""
+    pares = []
+    for clave, vector in huellas_.items():
+        for c in conocidas:
+            similitud = float(_normal(vector) @ _normal(c["vector"]))
+            if similitud >= umbral:
+                pares.append((similitud, clave, c["nombre"]))
+    nombres: dict[str, str] = {}
+    for _, clave, nombre in sorted(pares, reverse=True):
+        if clave not in nombres and nombre not in nombres.values():
+            nombres[clave] = nombre
+    return nombres
+
+
+def promediar(anterior: list[float] | None, veces: int, nuevo: list[float]) -> list[float]:
+    """Suma una muestra más a la huella guardada de una persona (promedio de todas las muestras)."""
+    if not anterior:
+        return [round(float(x), 5) for x in _normal(nuevo)]
+    mezcla = _normal(anterior) * veces + _normal(nuevo)
+    return [round(float(x), 5) for x in _normal(mezcla)]

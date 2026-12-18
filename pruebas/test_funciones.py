@@ -35,8 +35,8 @@ RESPUESTA_IA = {
         {"que": "Fecha vieja", "cuando": "", "fecha": "2020-01-01", "hora": "", "linea": 0},  # anterior: se descarta
     ],
     "capitulos": [{"titulo": "Cocina", "linea": 0}, {"titulo": "Saludo", "linea": 1}, {"titulo": "Baño", "linea": 3}],
-    "datos": {"direccion": "", "presupuesto": "", "plazos": "", "ambientes": ["cocina", "baño"],
-              "materiales": ["cuarzo calacata"], "medidas": []},
+    "datos": {"cliente": "Kamal", "direccion": "", "presupuesto": "", "precio_acordado": "", "plazos": "",
+              "proxima_visita": "el martes", "ambientes": ["cocina", "baño"], "materiales": ["cuarzo calacata"], "medidas": []},
 }
 
 
@@ -77,7 +77,9 @@ def test_puntos_clave_y_pendientes(cliente):
     assert d["titulo"] == "Cocina y baño de Kamal"  # el título de Plaud era solo la fecha
     assert d["etiquetas"] == ["cocina", "baño"]
     assert d["capitulos"] == [{"inicio": 0.0, "titulo": "Cocina"}, {"inicio": 120.0, "titulo": "Baño"}]
-    assert d["datos"] == {"ambientes": ["cocina", "baño"], "materiales": ["cuarzo calacata"]}
+    assert d["datos"] == {"cliente": "Kamal", "proxima_visita": "el martes", "ambientes": ["cocina", "baño"],
+                          "materiales": ["cuarzo calacata"]}
+    assert tareas_cita(d) == ["I will send the quote next Tuesday.", None]
     tareas = [p for p in d["puntos"] if p["tipo"] == "tarea"]
     assert [(t["texto"], t["quien"], t["fecha"], t["inicio"]) for t in tareas] == [
         ("Enviar la cotización", "Hernán", "2026-12-22", 60.0), ("Medir el baño", None, None, None)]
@@ -97,6 +99,10 @@ def test_puntos_clave_y_pendientes(cliente):
         "Llamar al plomero": False, "Medir el baño": False, "Enviar la cotización": True}
     assert todas[0]["reunion"] == "Cocina y baño de Kamal"
     assert cliente.delete(f"/api/puntos/{manual.json()['id']}").status_code == 200
+
+
+def tareas_cita(d):
+    return [p["cita"] for p in d["puntos"] if p["tipo"] == "tarea"]
 
 
 def test_un_titulo_puesto_a_mano_no_se_pisa(cliente):
