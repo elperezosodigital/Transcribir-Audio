@@ -770,7 +770,13 @@ def main() -> None:
         handlers=[logging.StreamHandler(), logging.FileHandler(config.DATOS / "servidor.log", encoding="utf-8")],
     )
     if not db.usuarios():
-        sys.exit("Todavía no hay usuarios. Creá el tuyo con:\n  python -m servidor.usuarios crear <usuario>")
+        log.error("Todavía no hay usuarios. Creá el tuyo con: python -m servidor.usuarios crear <usuario>")
+        sys.exit(1)
+    plaud.reusar_login_del_server(db.usuarios())
+    log.info("Server listo en http://%s:%s (Whisper %s)", config.HOST, config.PUERTO, config.MODELO_WHISPER)
+    for u in db.usuarios():
+        log.info("Usuario %s: %s", u["usuario"], "Plaud conectado" if plaud.conectado(u["usuario"])
+                 else f"SIN Plaud (conectalo con: python -m servidor.usuarios plaud {u['usuario']})")
     threading.Thread(target=procesar.ciclo, daemon=True, name="ciclo").start()
     threading.Thread(target=procesar.ciclo_preguntas, daemon=True, name="preguntas").start()
     uvicorn.run(app, host=config.HOST, port=config.PUERTO, log_level="warning")
