@@ -18,6 +18,15 @@ struct SesionIniciada: Decodable {
     let token: String
     let usuario: String
     let nombre: String
+    let esAdmin: Bool?
+    /// La contraseña la puso el administrador: hay que elegir una propia antes de usar la app.
+    let cambiarContrasena: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case token, usuario, nombre
+        case esAdmin = "es_admin"
+        case cambiarContrasena = "cambiar_contrasena"
+    }
 }
 
 struct API {
@@ -28,6 +37,11 @@ struct API {
         guard let url = API.url(ajustes.direccion), !ajustes.token.isEmpty else { throw ErrorAPI.sinConfigurar }
         base = url
         token = ajustes.token
+    }
+
+    init(base: URL, token: String) {
+        self.base = base
+        self.token = token
     }
 
     static func url(_ direccion: String) -> URL? {

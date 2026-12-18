@@ -139,7 +139,9 @@ def conectar() -> sqlite3.Connection:
         if nombre not in columnas:
             con.execute(f"ALTER TABLE reuniones ADD COLUMN {nombre} {tipo}")
     # columnas sumadas después en otras tablas
-    for tabla, nombre, tipo in (("puntos", "cita", "TEXT"), ("clientes", "instrucciones", "TEXT")):
+    for tabla, nombre, tipo in (("puntos", "cita", "TEXT"), ("clientes", "instrucciones", "TEXT"),
+                                # 1 = tiene que elegir su contraseña al entrar (se la creó el administrador)
+                                ("usuarios", "cambiar_clave", "INTEGER NOT NULL DEFAULT 0")):
         if nombre not in {f["name"] for f in con.execute(f"PRAGMA table_info({tabla})")}:
             con.execute(f"ALTER TABLE {tabla} ADD COLUMN {nombre} {tipo}")
     con.commit()
@@ -539,7 +541,7 @@ def _verificar(contrasena: str, guardado: str) -> bool:
 
 def usuarios() -> list[dict]:
     with _lock:
-        return [dict(f) for f in _con.execute("SELECT id, usuario, nombre, es_admin, creado_en FROM usuarios ORDER BY id")]
+        return [dict(f) for f in _con.execute("SELECT id, usuario, nombre, es_admin, creado_en, cambiar_clave FROM usuarios ORDER BY id")]
 
 
 def usuario_por_nombre(usuario: str) -> dict | None:
@@ -548,12 +550,13 @@ def usuario_por_nombre(usuario: str) -> dict | None:
     return dict(f) if f else None
 
 
-def crear_usuario(usuario: str, nombre: str, contrasena: str, es_admin: bool = False) -> int:
+def crear_usuario(usuario: str, nombre: str, contrasena: str, es_admin: bool = False,
+                  cambiar_clave: bool = False) -> int:
     with _lock, _con:
         primero = _con.execute("SELECT count(*) FROM usuarios").fetchone()[0] == 0
         cur = _con.execute(
-            "INSERT INTO usuarios (usuario, nombre, hash, es_admin, creado_en) VALUES (?,?,?,?,?)",
-            (usuario, nombre, _hash_contrasena(contrasena), int(es_admin or primero), _ahora()),
+            "INSERT INTO usuarios (usuario, nombre, hash, es_admin, creado_en, cambiar_clave) VALUES (?,?,?,?,?,?)",
+            (usuario, nombre, _hash_contrasena(contrasena), int(es_admin or primero), _ahora(), int(cambiar_clave)),
         )
         uid = cur.lastrowid
         if primero:
@@ -566,9 +569,11 @@ def crear_usuario(usuario: str, nombre: str, contrasena: str, es_admin: bool = F
         return uid
 
 
-def cambiar_contrasena(usuario_id: int, contrasena: str) -> None:
+def cambiar_contrasena(usuario_id: int, contrasena: str, temporal: bool = False) -> None:
+    """temporal=True: la puso el administrador, así que el usuario la tiene que cambiar al entrar."""
     with _lock, _con:
-        _con.execute("UPDATE usuarios SET hash=? WHERE id=?", (_hash_contrasena(contrasena), usuario_id))
+        _con.execute("UPDATE usuarios SET hash=?, cambiar_clave=? WHERE id=?",
+                     (_hash_contrasena(contrasena), int(temporal), usuario_id))
         _con.execute("DELETE FROM sesiones WHERE usuario_id=?", (usuario_id,))
 
 
@@ -593,7 +598,7 @@ def iniciar_sesion(usuario: str, contrasena: str) -> tuple[str, dict] | None:
 def usuario_por_token(token: str) -> dict | None:
     with _lock:
         f = _con.execute(
-            "SELECT u.id, u.usuario, u.nombre, u.es_admin FROM sesiones s JOIN usuarios u ON u.id = s.usuario_id"
+            "SELECT u.id, u.usuario, u.nombre, u.es_admin, u.cambiar_clave FROM sesiones s JOIN usuarios u ON u.id = s.usuario_id"
             " WHERE s.token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),)
         ).fetchone()
     return dict(f) if f else None

@@ -22,12 +22,17 @@ final class Ajustes {
         didSet { Llavero.guardar(token, cuenta: "token_sesion") }
     }
 
+    var esAdmin: Bool {
+        didSet { UserDefaults.standard.set(esAdmin, forKey: "es_admin") }
+    }
+
     var configurado: Bool { !direccion.isEmpty && !token.isEmpty }
 
     init() {
         direccion = UserDefaults.standard.string(forKey: "direccion") ?? ""
         usuario = UserDefaults.standard.string(forKey: "usuario") ?? ""
         nombre = UserDefaults.standard.string(forKey: "nombre") ?? ""
+        esAdmin = UserDefaults.standard.bool(forKey: "es_admin")
         token = Llavero.leer(cuenta: "token_sesion") ?? ""
         Llavero.guardar("", cuenta: "clave_api") // borra la clave de la versión anterior de la app
     }
@@ -97,8 +102,48 @@ struct InicioSesionView: View {
     @State private var contrasena = ""
     @State private var entrando = false
     @State private var error: String?
+    /// Sesión recién iniciada con una contraseña que puso el administrador: falta elegir una propia.
+    @State private var sesionTemporal: SesionIniciada?
+    @State private var nueva = ""
+    @State private var repetida = ""
 
     var body: some View {
+        if let sesionTemporal { elegirContrasena(sesionTemporal) } else { formulario }
+    }
+
+    private func elegirContrasena(_ sesion: SesionIniciada) -> some View {
+        Form {
+            Section {
+                Text("Hola, \(sesion.nombre). Tu contraseña la puso el administrador: elegí una propia para seguir.")
+            }
+            Section("Contraseña nueva") {
+                SecureField("Mínimo 8 caracteres", text: $nueva)
+                    .textContentType(.newPassword)
+                SecureField("Repetila", text: $repetida)
+                    .textContentType(.newPassword)
+            }
+            Section {
+                Button {
+                    Task { await guardarContrasena(sesion) }
+                } label: {
+                    HStack {
+                        Text("Guardar y entrar")
+                        if entrando { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(nueva.count < 8 || nueva != repetida || nueva == contrasena || entrando)
+                if !repetida.isEmpty && nueva != repetida {
+                    Text("No coinciden.").font(.footnote).foregroundStyle(.orange)
+                } else if !nueva.isEmpty && nueva == contrasena {
+                    Text("Tiene que ser distinta a la que te dieron.").font(.footnote).foregroundStyle(.orange)
+                }
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            }
+        }
+        .navigationTitle("Tu contraseña")
+    }
+
+    private var formulario: some View {
         Form {
             Section {
                 TextField("https://mi-server.ts.net", text: $direccion)
@@ -142,24 +187,56 @@ struct InicioSesionView: View {
         }
     }
 
-    private func entrar() async {
+    private var direccionLimpia: String {
         var d = direccion.trimmingCharacters(in: .whitespacesAndNewlines)
         if !d.contains("://") { d = "https://" + d }
         while d.hasSuffix("/") { d.removeLast() }
+        return d
+    }
+
+    private func entrar() async {
+        let d = direccionLimpia
         entrando = true
         defer { entrando = false }
         do {
             let sesion = try await API.iniciarSesion(direccion: d, usuario: usuario.trimmingCharacters(in: .whitespaces),
                                                      contrasena: contrasena)
-            ajustes.direccion = d
-            ajustes.usuario = sesion.usuario
-            ajustes.nombre = sesion.nombre
-            ajustes.token = sesion.token
-            contrasena = ""
-            cerrar()
+            error = nil
+            if sesion.cambiarContrasena == true {
+                sesionTemporal = sesion
+            } else {
+                guardar(sesion, direccion: d)
+            }
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func guardarContrasena(_ sesion: SesionIniciada) async {
+        let d = direccionLimpia
+        guard let base = API.url(d) else { return }
+        entrando = true
+        defer { entrando = false }
+        do {
+            // Al cambiar la contraseña el server cierra las sesiones: se vuelve a entrar con la nueva
+            try await API(base: base, token: sesion.token).cambiarContrasena(actual: contrasena, nueva: nueva)
+            let nuevaSesion = try await API.iniciarSesion(direccion: d, usuario: sesion.usuario, contrasena: nueva)
+            guardar(nuevaSesion, direccion: d)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func guardar(_ sesion: SesionIniciada, direccion d: String) {
+        ajustes.direccion = d
+        ajustes.usuario = sesion.usuario
+        ajustes.nombre = sesion.nombre
+        ajustes.esAdmin = sesion.esAdmin ?? false
+        ajustes.token = sesion.token
+        contrasena = ""
+        nueva = ""
+        repetida = ""
+        cerrar()
     }
 }
 
@@ -179,9 +256,23 @@ struct CuentaView: View {
                 LabeledContent("Server", value: ajustes.direccion)
             }
 
+            Section {
+                NavigationLink { PlaudView() } label: {
+                    LabeledContent {
+                        Text(estado.map { $0.plaudConectado == true ? "Conectado" : "Sin conectar" } ?? "")
+                    } label: {
+                        Label("Mi Plaud", systemImage: "waveform.circle")
+                    }
+                }
+                if ajustes.esAdmin {
+                    NavigationLink { UsuariosView() } label: { Label("Usuarios del equipo", systemImage: "person.2") }
+                }
+            } footer: {
+                Text("Cada persona conecta su propia cuenta de Plaud desde su sesión en la app.")
+            }
+
             Section("Server") {
                 if let estado {
-                    LabeledContent("Plaud", value: estado.plaudConectado == true ? "Conectado" : "Sin conectar")
                     LabeledContent("En cola", value: "\(estado.pendientes)")
                     if let e = estado.ultimoError { Text(e).font(.footnote).foregroundStyle(.orange) }
                 } else if let error {
@@ -215,11 +306,15 @@ struct CuentaView: View {
             }
         }
         .navigationTitle("Cuenta")
-        .task { await cargar() }
+        .onAppear { Task { await cargar() } }  // también al volver de Mi Plaud
     }
 
     private func cargar() async {
-        do { estado = try await API(ajustes: ajustes).estado() } catch {
+        do {
+            let api = try API(ajustes: ajustes)
+            estado = try await api.estado()
+            if let yo = try? await api.yo() { ajustes.esAdmin = yo.esAdmin }
+        } catch {
             if case ErrorAPI.sesionVencida = error { ajustes.olvidarSesion() }
             self.error = error.localizedDescription
         }

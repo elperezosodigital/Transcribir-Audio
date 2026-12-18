@@ -109,8 +109,20 @@ Está en la carpeta [`ios/`](ios/README.md).
 
 ## Usuarios del equipo
 
-Cada persona tiene su usuario y contraseña, ve solo sus reuniones y puede conectar su propio Plaud.
-Todo se administra en el server, en PowerShell dentro de la carpeta del programa (con `.venv` activado):
+Cada persona tiene su usuario y contraseña, ve solo sus reuniones y conecta su propio Plaud.
+
+**Desde la app (lo normal):**
+
+1. El administrador entra a **Cuenta > Usuarios del equipo > +**, pone usuario y nombre, y la app arma una
+   contraseña temporal para pasársela a la persona.
+2. La persona entra a la app con esa contraseña y la app le pide elegir una propia.
+3. En **Cuenta > Mi Plaud** toca **Conectar mi cuenta de Plaud**, entra con su correo y contraseña de Plaud y
+   toca Permitir. La cuenta de Plaud queda atada al usuario con el que inició sesión en la app.
+
+Si alguien se olvida la contraseña, el administrador desliza su nombre en **Usuarios del equipo** y le pone una
+temporal nueva.
+
+**También desde el server**, en PowerShell dentro de la carpeta del programa (con `.venv` activado):
 
 ```powershell
 python -m servidor.usuarios crear ana          # pide nombre y contraseña
@@ -120,8 +132,8 @@ python -m servidor.usuarios contrasena ana     # cambia la contraseña y cierra 
 python -m servidor.usuarios borrar ana
 ```
 
-Para conectar el Plaud de otra persona, ella tiene que iniciar sesión con su cuenta de Plaud en el
-navegador que se abre en el server (o pasarte sus datos para hacerlo vos).
+Si se conecta Plaud desde el server, la persona tiene que iniciar sesión con su cuenta de Plaud en el
+navegador que se abre ahí (si ese navegador tiene abierta otra cuenta de Plaud, cerrala antes).
 
 Los audios que alguien tire en `datos\celular\<usuario>` se cargan a nombre de esa persona.
 
@@ -260,6 +272,12 @@ reuniones de ese usuario.
 | GET | `/api/ocupado` | Sin sesión: si está transcribiendo (lo usa el vigilante) |
 | GET | `/api/yo` | Datos del usuario y si tiene Plaud conectado |
 | POST | `/api/contrasena` | Cambiar la contraseña (`{"actual": "...", "nueva": "..."}`) |
+| POST | `/api/plaud/conectar` | Empieza a conectar el Plaud del usuario de la sesión; devuelve la página de Plaud |
+| POST | `/api/plaud/terminar` | Termina la conexión con la dirección a la que mandó Plaud (`{"url": "http://localhost:8199/auth/callback?..."}`) |
+| DELETE | `/api/plaud` | Desconecta su Plaud |
+| GET | `/api/usuarios` | Solo admin: el equipo |
+| POST | `/api/usuarios` | Solo admin: crea un usuario con contraseña temporal |
+| POST | `/api/usuarios/{id}/contrasena` | Solo admin: contraseña temporal para quien se la olvidó |
 | POST | `/api/logout` | Cerrar la sesión |
 
 ## Transcribir un archivo suelto
