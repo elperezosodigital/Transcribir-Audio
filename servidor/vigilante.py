@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -31,6 +32,7 @@ PEDIDO = config.DATOS / "actualizar_ahora"  # lo crea el botón "Actualizar serv
 ESTADO = config.DATOS / "actualizacion.json"  # lo lee la app para mostrar la versión
 PID = config.DATOS / "server.pid"  # para cerrar un server que quedó suelto si el vigilante se cortó de golpe
 SALIDA_REINICIAR_VIGILANTE = 3  # iniciar.bat vuelve a arrancar el vigilante con su código nuevo
+PUERTO_CANDADO = config.PUERTO + 1  # puerto local que usa el vigilante para que no corran dos a la vez
 
 
 def _ahora() -> str:
@@ -170,12 +172,61 @@ def actualizar(server: Server, actual: str, nuevo: str) -> bool:
     return False
 
 
+def _un_solo_vigilante() -> socket.socket:
+    """Ocupa un puerto local como candado: si ya hay un vigilante andando (por la tarea programada y alguien hizo
+    doble clic en iniciar.bat), este espera callado y solo toma el control si el otro se cierra."""
+    avisado = False
+    while True:
+        candado = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            candado.bind(("127.0.0.1", PUERTO_CANDADO))
+            candado.listen(1)
+            return candado
+        except OSError:
+            candado.close()
+            if not avisado:
+                log.info("Ya hay otro vigilante andando: espero por si se cierra")
+                avisado = True
+            time.sleep(30)
+
+
+def _ejecutable_ollama() -> str | None:
+    for ruta in (shutil.which("ollama"),
+                 Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
+                 Path(os.environ.get("ProgramFiles", "")) / "Ollama" / "ollama.exe"):
+        if ruta and Path(ruta).is_file():
+            return str(ruta)
+    return None
+
+
+def asegurar_ollama() -> None:
+    """Ollama (los resúmenes) normalmente arranca al iniciar sesión en Windows. Si el server arrancó solo después de
+    un reinicio, sin que nadie inicie sesión, lo arranca el vigilante."""
+    if not config.RESUMEN_ACTIVO or not config.OLLAMA_URL.startswith(("http://127.0.0.1", "http://localhost")):
+        return
+    try:
+        urllib.request.urlopen(config.OLLAMA_URL, timeout=3).close()
+        return
+    except Exception:
+        pass
+    ejecutable = _ejecutable_ollama()
+    if not ejecutable:
+        return
+    log.info("Ollama no estaba andando: lo arranco")
+    opciones = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS} if os.name == "nt" else {}
+    subprocess.Popen([ejecutable, "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, **opciones)
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[logging.StreamHandler(), logging.FileHandler(config.DATOS / "actualizaciones.log", encoding="utf-8")],
     )
+    candado = _un_solo_vigilante()  # noqa: F841 (se mantiene abierto mientras corre)
+    asegurar_ollama()
+    ultimo_ollama = time.time()
     server = Server()
     server.arrancar()
     proxima = time.time() + 60  # primera revisión al minuto de arrancar
@@ -184,6 +235,9 @@ def main() -> None:
         while True:
             time.sleep(5)
             server.revisar()
+            if time.time() - ultimo_ollama > 300:
+                ultimo_ollama = time.time()
+                asegurar_ollama()
             pedido = PEDIDO.exists()
             if pedido:
                 PEDIDO.unlink(missing_ok=True)
