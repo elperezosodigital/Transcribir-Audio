@@ -128,3 +128,34 @@ def test_endpoints_de_version(cliente, monkeypatch):
     assert cliente.post("/api/actualizar").json() == {"ok": True}
     assert vigilante.PEDIDO.exists()
     vigilante.PEDIDO.unlink()
+
+
+def test_no_corren_dos_vigilantes_a_la_vez(monkeypatch):
+    import socket as _socket
+    with _socket.socket() as libre:
+        libre.bind(("127.0.0.1", 0))
+        puerto = libre.getsockname()[1]
+    monkeypatch.setattr(vigilante, "PUERTO_CANDADO", puerto)
+    primero = vigilante._un_solo_vigilante()
+    esperas = []
+
+    def dormir(seg):
+        esperas.append(seg)
+        primero.close()  # el primero se cierra mientras el segundo espera
+
+    monkeypatch.setattr(vigilante.time, "sleep", dormir)
+    segundo = vigilante._un_solo_vigilante()  # espera y toma el control cuando el otro se cierra
+    assert esperas == [30]
+    segundo.close()
+
+
+def test_arranca_ollama_si_no_anda(monkeypatch, tmp_path):
+    arrancados = []
+    falso = tmp_path / "ollama.exe"
+    falso.write_text("")
+    monkeypatch.setattr(config, "RESUMEN_ACTIVO", True)
+    monkeypatch.setattr(config, "OLLAMA_URL", "http://127.0.0.1:9")  # nada escucha ahí
+    monkeypatch.setattr(vigilante, "_ejecutable_ollama", lambda: str(falso))
+    monkeypatch.setattr(vigilante.subprocess, "Popen", lambda args, **kw: arrancados.append(args))
+    vigilante.asegurar_ollama()
+    assert arrancados == [[str(falso), "serve"]]

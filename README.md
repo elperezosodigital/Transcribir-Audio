@@ -82,13 +82,16 @@ El primer usuario que creás queda como administrador. Si ya habías hecho `plau
 de Plaud queda conectada a ese usuario.
 
 Probalo a mano con `python -m servidor.app` (la primera vez baja el modelo de Whisper, unos 500 MB).
-Cuando veas que anda, dejalo arrancando solo:
+Cuando veas que anda, dejalo arrancando solo. En PowerShell **como administrador**, dentro de la carpeta:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File instalar_tarea.ps1
 ```
 
-El registro queda en `datos\servidor.log`.
+Crea la tarea programada "Transcribir Audio", que arranca el server al prender o reiniciar la PC aunque nadie
+inicie sesión en Windows, y lo vuelve a levantar si se cierra. Si Ollama no está andando (normalmente arranca
+recién al iniciar sesión), el vigilante lo arranca. No hay ventana: el registro queda en `datos\servidor.log` y
+`datos\actualizaciones.log`. Para ver si está andando: `Get-ScheduledTask "Transcribir Audio"` (State: Running).
 
 ## Acceso desde el iPhone (Tailscale, gratis)
 
