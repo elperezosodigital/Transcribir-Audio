@@ -4,3 +4,6 @@ httpx
 fastapi
 uvicorn[standard]
 python-multipart
+sherpa-onnx>=1.10.30
+python-docx
+fpdf2>=2.7
