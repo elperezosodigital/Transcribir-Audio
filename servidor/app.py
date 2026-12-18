@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import config, db, exportar, plaud, procesar, resumen
+from . import buscar as buscador, config, db, exportar, plaud, procesar, resumen, vocabulario
 from .transcribir import como_srt
 
 log = logging.getLogger("app")
@@ -98,14 +98,16 @@ def ver_estado(usuario: Usuario):
 
 
 @app.get("/api/reuniones")
-def listar(usuario: Usuario, buscar: str | None = None):
-    return db.listar(usuario["id"], buscar)
+def listar(usuario: Usuario, buscar: str | None = None, cliente: int | None = None):
+    return db.listar(usuario["id"], buscar, cliente_id=cliente)
 
 
 @app.get("/api/reuniones/{id_}")
 def obtener(id_: int, usuario: Usuario):
     datos = _reunion(id_, usuario)
     datos["tiene_audio"] = bool(datos.pop("archivo_audio", None))
+    datos["puntos"] = db.puntos(id_)
+    datos["cliente"] = (db.cliente(datos["cliente_id"], usuario["id"]) or {}).get("nombre")
     return datos
 
 
@@ -221,8 +223,10 @@ def _para_iphone(ruta: Path) -> Path:
 
 
 @app.post("/api/reuniones", status_code=201)
-def subir(usuario: Usuario, archivo: UploadFile = File(...), titulo: str | None = Form(None)):
-    """Para mandar desde el iPhone una nota de voz o un audio del celular."""
+def subir(usuario: Usuario, archivo: UploadFile = File(...), titulo: str | None = Form(None),
+          marcas: str | None = Form(None), notas: str | None = Form(None), cliente: int | None = Form(None)):
+    """Para mandar desde el iPhone una nota de voz o un audio del celular.
+    marcas: JSON con los momentos marcados al grabar, [{"seg": 125, "nota": "medida de la cocina"}]."""
     nombre = Path(archivo.filename or "audio").name
     extension = Path(nombre).suffix.lower()
     if extension not in procesar.EXTENSIONES:
@@ -232,12 +236,43 @@ def subir(usuario: Usuario, archivo: UploadFile = File(...), titulo: str | None 
     with open(destino, "wb") as f:
         shutil.copyfileobj(archivo.file, f)
     id_ = db.crear(usuario["id"], "subida", f"subida:{destino.name}", titulo or Path(nombre).stem, None, None, str(destino))
+    extras = {}
+    if marcas:
+        try:
+            extras["marcas"] = _marcas(json.loads(marcas))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass  # unas marcas mal formadas no tienen que impedir la subida del audio
+    if notas and notas.strip():
+        extras["notas"] = notas.strip()[:5000]
+    if cliente is not None and db.cliente(cliente, usuario["id"]):
+        extras["cliente_id"] = cliente
+    if extras:
+        db.actualizar(id_, **extras)
     procesar.avisar_trabajo_nuevo()
     return {"id": id_}
 
 
+def _marcas(lista) -> list[dict]:
+    """Ordena y limpia los momentos marcados: [{"seg": 125.0, "nota": "..."}]."""
+    limpias = []
+    for m in lista if isinstance(lista, list) else []:
+        seg = float(m["seg"])
+        if seg >= 0:
+            limpias.append({"seg": round(seg, 1), "nota": str(m.get("nota") or "").strip()[:300]})
+    return sorted(limpias, key=lambda m: m["seg"])[:200]
+
+
+class Marca(BaseModel):
+    seg: float
+    nota: str = ""
+
+
 class Cambios(BaseModel):
     titulo: str | None = None
+    marcas: list[Marca] | None = None   # reemplaza la lista de momentos marcados
+    notas: str | None = None            # notas escritas a mano
+    cliente_id: int | None = None       # 0 = sin cliente
+    etiquetas: list[str] | None = None
     hablantes: dict[str, str] | None = None  # {"0": "Kamal", "1": "Hernán"}; un nombre vacío vuelve a "Persona N"
 
 
@@ -269,6 +304,16 @@ def renombrar(id_: int, cambios: Cambios, usuario: Usuario):
             campos["resumen"] = resumen_
         if d["mapa"]:
             campos["mapa"] = mapa
+    if cambios.marcas is not None:
+        campos["marcas"] = _marcas([m.model_dump() for m in cambios.marcas])
+    if cambios.notas is not None:
+        campos["notas"] = cambios.notas.strip()[:5000] or None
+    if cambios.cliente_id is not None:
+        if cambios.cliente_id and not db.cliente(cambios.cliente_id, usuario["id"]):
+            raise HTTPException(404, "No existe ese cliente")
+        campos["cliente_id"] = cambios.cliente_id or None
+    if cambios.etiquetas is not None:
+        campos["etiquetas"] = list(dict.fromkeys(e.strip().lower()[:30] for e in cambios.etiquetas if e.strip()))[:10]
     if campos:
         db.actualizar(id_, **campos)
     return {"ok": True}
@@ -299,6 +344,240 @@ def borrar(id_: int, usuario: Usuario):
 @app.post("/api/revisar")
 def revisar_ahora(usuario: Usuario):
     procesar.avisar_trabajo_nuevo()
+    return {"ok": True}
+
+
+# ---- Puntos clave: tareas, decisiones, preguntas abiertas y fechas ----------------------------
+
+@app.post("/api/reuniones/{id_}/puntos")
+def sacar_puntos(id_: int, usuario: Usuario):
+    """Pide (volver a) sacar los puntos clave. Lo escrito a mano y lo ya tildado se conserva."""
+    d = _reunion(id_, usuario)
+    if not d["segmentos"] or d["estado"] in ("pendiente", "descargando", "transcribiendo"):
+        raise HTTPException(409, "Esperá a que termine de transcribirse")
+    db.actualizar(id_, puntos_estado="pendiente")
+    procesar.avisar_trabajo_nuevo()
+    return {"ok": True}
+
+
+class PuntoNuevo(BaseModel):
+    tipo: str = "tarea"
+    texto: str
+    quien: str | None = None
+    fecha: str | None = None   # AAAA-MM-DD
+    inicio: float | None = None
+
+
+def _fecha_valida(fecha: str | None) -> str | None:
+    if not fecha:
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fecha):
+        raise HTTPException(400, "La fecha tiene que ser AAAA-MM-DD")
+    return fecha
+
+
+@app.post("/api/reuniones/{id_}/puntos/nuevo", status_code=201)
+def agregar_punto(id_: int, p: PuntoNuevo, usuario: Usuario):
+    _reunion(id_, usuario)
+    if p.tipo not in db.TIPOS_PUNTO or not p.texto.strip():
+        raise HTTPException(400, "Falta el texto o el tipo no existe")
+    nuevo = db.crear_punto(id_, usuario["id"], p.tipo, p.texto.strip()[:300], (p.quien or "").strip()[:60] or None,
+                           fecha=_fecha_valida(p.fecha), inicio=p.inicio, manual=True)
+    return {"id": nuevo}
+
+
+class CambiosPunto(BaseModel):
+    hecho: bool | None = None
+    texto: str | None = None
+    quien: str | None = None
+    fecha: str | None = None   # "" para quitarla
+
+
+@app.patch("/api/puntos/{id_}")
+def cambiar_punto(id_: int, c: CambiosPunto, usuario: Usuario):
+    if not db.punto(id_, usuario["id"]):
+        raise HTTPException(404, "No existe ese punto")
+    campos: dict = {}
+    if c.hecho is not None:
+        campos["hecho"] = int(c.hecho)
+    if c.texto is not None and c.texto.strip():
+        campos["texto"] = c.texto.strip()[:300]
+    if c.quien is not None:
+        campos["quien"] = c.quien.strip()[:60] or None
+    if c.fecha is not None:
+        campos["fecha"] = _fecha_valida(c.fecha)
+    if campos:
+        db.actualizar_punto(id_, **campos)
+    return {"ok": True}
+
+
+@app.delete("/api/puntos/{id_}")
+def borrar_punto(id_: int, usuario: Usuario):
+    if not db.punto(id_, usuario["id"]):
+        raise HTTPException(404, "No existe ese punto")
+    db.borrar_punto(id_)
+    return {"ok": True}
+
+
+@app.get("/api/pendientes")
+def pendientes(usuario: Usuario, todas: bool = False, cliente: int | None = None):
+    """Tareas de todas las reuniones juntas; con todas=true incluye las ya hechas."""
+    return db.puntos_de_usuario(usuario["id"], ("tarea",), solo_abiertos=not todas, cliente_id=cliente)
+
+
+@app.post("/api/reuniones/{id_}/seguimiento", status_code=201)
+def mensaje_de_seguimiento(id_: int, usuario: Usuario, idioma: str = "en"):
+    """Pide un borrador de mensaje para mandarle al cliente. Llega como una respuesta más en "Preguntar"."""
+    d = _reunion(id_, usuario)
+    if not d["segmentos"]:
+        raise HTTPException(409, "Esta reunión todavía no tiene transcripción")
+    en = "inglés" if idioma == "en" else "español"
+    pedido = (f"Escribí un mensaje de seguimiento para mandarle al cliente, EN {en.upper()}, listo para copiar en WhatsApp "
+              "o correo: saludo corto, agradecé la visita, repasá lo acordado (con medidas, materiales y montos tal como "
+              "se dijeron) y los próximos pasos con quién hace qué y para cuándo. Tono cordial y profesional, sin inventar "
+              f"nada. Devolvé solo el mensaje, todo en {en}, sin horas entre corchetes.")
+    nuevo = db.crear_pregunta(id_, pedido)
+    procesar.avisar_pregunta()
+    return {"id": nuevo}
+
+
+# ---- Corregir palabras y vocabulario propio ---------------------------------------------------
+
+class Correccion(BaseModel):
+    buscar: str
+    por: str
+    recordar: bool = False  # guardarla para que se aplique sola en las próximas grabaciones
+
+
+@app.post("/api/reuniones/{id_}/corregir")
+def corregir(id_: int, c: Correccion, usuario: Usuario):
+    """Buscar y reemplazar en toda la reunión (transcripción, resumen, mapa y puntos)."""
+    d = _reunion(id_, usuario)
+    # sin comillas ni barras: el mapa mental se guarda como JSON y no se tiene que romper
+    regla = vocabulario.limpiar_reemplazos([{"de": c.buscar, "a": c.por.replace("\\", "").replace('"', "'")}])
+    if not regla:
+        raise HTTPException(400, "Escribí qué palabra corregir y cómo tiene que quedar")
+    segmentos, cambios = vocabulario.corregir_segmentos(d["segmentos"], regla)
+    campos: dict = {"segmentos": segmentos}
+    if d["resumen"]:
+        campos["resumen"], n = vocabulario.reemplazar(d["resumen"], regla)
+        cambios += n
+    if d["mapa"]:
+        campos["mapa"], n = vocabulario.reemplazar(json.dumps(d["mapa"], ensure_ascii=False), regla)
+        cambios += n
+    for punto in db.puntos(id_):
+        texto, n = vocabulario.reemplazar(punto["texto"], regla)
+        if n:
+            db.actualizar_punto(punto["id"], texto=texto)
+            cambios += n
+    if cambios:
+        db.actualizar(id_, **campos)
+    if c.recordar:
+        vocab = db.vocabulario(usuario["id"])
+        otras = [r for r in vocab["reemplazos"] if r["de"].lower() != regla[0]["de"].lower()]
+        db.guardar_vocabulario(usuario["id"], vocab["palabras"], otras + regla)
+    return {"cambios": cambios}
+
+
+class Vocabulario(BaseModel):
+    palabras: str = ""
+    reemplazos: list[dict] = []
+
+
+@app.get("/api/vocabulario")
+def ver_vocabulario(usuario: Usuario):
+    return db.vocabulario(usuario["id"])
+
+
+@app.put("/api/vocabulario")
+def guardar_vocabulario(v: Vocabulario, usuario: Usuario):
+    db.guardar_vocabulario(usuario["id"], "\n".join(vocabulario.lista(v.palabras))[:4000],
+                           vocabulario.limpiar_reemplazos(v.reemplazos))
+    return db.vocabulario(usuario["id"])
+
+
+# ---- Buscar en todas las grabaciones ----------------------------------------------------------
+
+@app.get("/api/buscar")
+def buscar_en_todo(usuario: Usuario, q: str = ""):
+    """En qué reuniones y en qué minuto se dijo algo (sin distinguir tildes ni mayúsculas)."""
+    return buscador.buscar(usuario["id"], q.strip()[:200])
+
+
+# ---- Clientes ---------------------------------------------------------------------------------
+
+class DatosCliente(BaseModel):
+    nombre: str | None = None
+    notas: str | None = None
+    idioma: str | None = None    # "es", "en" o "" para detectar solo
+    palabras: str | None = None  # nombres y términos de este cliente, uno por línea
+
+
+def _cliente(id_: int, usuario: dict) -> dict:
+    c = db.cliente(id_, usuario["id"])
+    if not c:
+        raise HTTPException(404, "No existe ese cliente")
+    return c
+
+
+def _campos_cliente(d: DatosCliente) -> dict:
+    campos: dict = {}
+    if d.nombre is not None and d.nombre.strip():
+        campos["nombre"] = d.nombre.strip()[:100]
+    if d.notas is not None:
+        campos["notas"] = d.notas.strip()[:5000] or None
+    if d.idioma is not None:
+        if d.idioma not in ("", "es", "en"):
+            raise HTTPException(400, "El idioma tiene que ser es, en o vacío")
+        campos["idioma"] = d.idioma or None
+    if d.palabras is not None:
+        campos["palabras"] = "\n".join(vocabulario.lista(d.palabras))[:2000] or None
+    return campos
+
+
+@app.get("/api/clientes")
+def ver_clientes(usuario: Usuario):
+    return db.clientes(usuario["id"])
+
+
+@app.post("/api/clientes", status_code=201)
+def crear_cliente(d: DatosCliente, usuario: Usuario):
+    campos = _campos_cliente(d)
+    if "nombre" not in campos:
+        raise HTTPException(400, "Falta el nombre del cliente")
+    nuevo = db.crear_cliente(usuario["id"], campos.pop("nombre"))
+    if campos:
+        db.actualizar_cliente(nuevo, **campos)
+    return {"id": nuevo}
+
+
+@app.get("/api/clientes/{id_}")
+def ficha_cliente(id_: int, usuario: Usuario):
+    """Todo lo del cliente junto, para repasar antes de la próxima visita."""
+    c = _cliente(id_, usuario)
+    uid = usuario["id"]
+    return {
+        **c,
+        "reuniones": db.listar(uid, cliente_id=id_),
+        "pendientes": db.puntos_de_usuario(uid, ("tarea",), cliente_id=id_),
+        "decisiones": db.puntos_de_usuario(uid, ("decision",), solo_abiertos=False, cliente_id=id_, limite=60),
+        "preguntas": db.puntos_de_usuario(uid, ("pregunta",), cliente_id=id_, limite=60),
+        "fechas": db.puntos_de_usuario(uid, ("fecha",), cliente_id=id_, limite=60),
+    }
+
+
+@app.patch("/api/clientes/{id_}")
+def cambiar_cliente(id_: int, d: DatosCliente, usuario: Usuario):
+    _cliente(id_, usuario)
+    if campos := _campos_cliente(d):
+        db.actualizar_cliente(id_, **campos)
+    return {"ok": True}
+
+
+@app.delete("/api/clientes/{id_}")
+def borrar_cliente(id_: int, usuario: Usuario):
+    _cliente(id_, usuario)
+    db.borrar_cliente(id_)
     return {"ok": True}
 
 

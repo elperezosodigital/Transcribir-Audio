@@ -48,8 +48,12 @@ def cargar_audio(ruta: Path) -> np.ndarray:
     return np.frombuffer(proc.stdout, np.int16).astype(np.float32) / 32768.0
 
 
-def transcribir(ruta: Path, personas: int | None = None) -> tuple[list[dict], str, float]:
+def transcribir(ruta: Path, personas: int | None = None, idioma: str | None = None,
+                palabras: str | None = None) -> tuple[list[dict], str, float]:
     """Devuelve (segmentos, idioma, duración en segundos).
+
+    idioma: "es", "en"... para forzarlo en esta grabación (si no, el del .env o lo detecta solo).
+    palabras: nombres, marcas y términos propios separados por coma, para que Whisper los escriba bien.
 
     Si está activo, además separa quién habla: cada segmento lleva "hablante" (0, 1, 2...).
     personas: cuántas personas hablan, o None para adivinarlo.
@@ -57,7 +61,8 @@ def transcribir(ruta: Path, personas: int | None = None) -> tuple[list[dict], st
     audio = cargar_audio(ruta)
     segmentos, info = modelo().transcribe(
         audio,
-        language=config.IDIOMA,
+        language=idioma or config.IDIOMA,
+        hotwords=palabras or None,
         vad_filter=True,
         beam_size=5,
         # evita que Whisper se quede "pegado" repitiendo una frase (p. ej. "Hello." 50 veces)

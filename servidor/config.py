@@ -50,3 +50,7 @@ for carpeta in (DATOS, AUDIOS, CARPETA_CELULAR):
 # Separar quién habla: "si" o "no". UMBRAL_HABLANTES más bajo = encuentra más personas distintas.
 HABLANTES_ACTIVO = os.environ.get("HABLANTES_ACTIVO", "si").lower() in ("si", "sí", "1", "true", "yes")
 UMBRAL_HABLANTES = float(os.environ.get("UMBRAL_HABLANTES", "0.7"))
+
+# Sacar tareas, decisiones, preguntas abiertas, fechas, capítulos y datos de la obra de cada grabación.
+# Suma unos minutos por reunión en un procesador sin tarjeta de video. "no" para apagarlo.
+PUNTOS_ACTIVO = os.environ.get("PUNTOS_ACTIVO", "si").lower() in ("si", "sí", "1", "true", "yes")
