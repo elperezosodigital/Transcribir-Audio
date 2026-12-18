@@ -15,6 +15,10 @@ struct ListaView: View {
     @State private var nuevoTitulo = ""
     @State private var resultados: [ResultadoBusqueda] = []
     @State private var buscando = false
+    @State private var grabarYa = false
+    @State private var mostrarUnir = false
+    private let navegacion = Navegacion.shared
+    private let cola = ColaSubidas.shared
 
     private var hayTrabajo: Bool { reuniones.contains { $0.estado.enProceso } }
 
@@ -49,8 +53,11 @@ struct ListaView: View {
             .searchable(text: $buscar, prompt: "Buscar en todas las grabaciones")
             .refreshable { await cargar(revisarPlaud: true) }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button { mostrarAjustes = true } label: { Image(systemName: "person.crop.circle") }
+                    if ajustes.configurado {
+                        NavigationLink { PreguntarTodoView() } label: { Image(systemName: "sparkles") }
+                    }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if ajustes.configurado {
@@ -62,6 +69,7 @@ struct ListaView: View {
                     Menu {
                         Button { mostrarGrabadora = true } label: { Label("Grabar con el iPhone", systemImage: "mic") }
                         Button { elegirArchivo = true } label: { Label("Subir un audio", systemImage: "square.and.arrow.up") }
+                        Button { mostrarUnir = true } label: { Label("Unir grabaciones", systemImage: "link") }
                     } label: {
                         if subiendo { ProgressView() } else { Image(systemName: "plus") }
                     }
@@ -69,9 +77,27 @@ struct ListaView: View {
                 }
             }
             .sheet(isPresented: $mostrarAjustes, onDismiss: { Task { await cargar() } }) { AjustesView() }
-            .sheet(isPresented: $mostrarGrabadora) {
-                GrabadoraView { archivo, titulo, marcas, notas in
-                    Task { await subir(archivo, titulo: titulo, marcas: marcas, notas: notas) }
+            .sheet(isPresented: $mostrarGrabadora, onDismiss: { grabarYa = false }) {
+                GrabadoraView(empezarYa: grabarYa) { archivo, titulo, marcas, notas, fotos in
+                    Task { await subir(archivo, titulo: titulo, marcas: marcas, notas: notas, fotos: fotos, esGrabacion: true) }
+                }
+            }
+            .sheet(isPresented: $mostrarUnir, onDismiss: { Task { await cargar() } }) {
+                UnirView(reuniones: reuniones.filter { $0.estado == .listo })
+            }
+            // El atajo "Grabar reunión" (Siri, Atajos, botón de acción) abre la grabadora y empieza a grabar
+            .onChange(of: navegacion.grabarAhora, initial: true) { _, pedido in
+                guard pedido, ajustes.configurado else { return }
+                navegacion.grabarAhora = false
+                grabarYa = true
+                mostrarGrabadora = true
+            }
+            // Audios abiertos con la app desde WhatsApp, Mail o Archivos
+            .onChange(of: navegacion.archivosEntrantes, initial: true) { _, archivos in
+                guard !archivos.isEmpty, ajustes.configurado else { return }
+                navegacion.archivosEntrantes = []
+                Task {
+                    for url in archivos { await subirElegido(url) }
                 }
             }
             .fileImporter(isPresented: $elegirArchivo, allowedContentTypes: [.audio, .mpeg4Movie, .movie]) { resultado in
@@ -106,6 +132,17 @@ struct ListaView: View {
             if let error {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
+            if !cola.pendientes.isEmpty {
+                HStack {
+                    Label("\(cola.pendientes.count) grabación(es) sin enviar: se mandan solas cuando haya conexión",
+                          systemImage: "icloud.slash")
+                        .font(.footnote)
+                    Spacer()
+                    if cola.mandando { ProgressView() } else {
+                        Button("Enviar") { Task { await cargar() } }.buttonStyle(.bordered).font(.footnote)
+                    }
+                }
+            }
             ForEach(reuniones) { r in
                 NavigationLink(value: r) { FilaReunion(reunion: r) }
                     .swipeActions {
@@ -123,6 +160,7 @@ struct ListaView: View {
         defer { cargando = false }
         do {
             let api = try API(ajustes: ajustes)
+            await cola.mandar(con: api)  // lo que quedó sin enviar por falta de conexión
             if revisarPlaud { try? await api.revisarAhora() }
             reuniones = try await api.reuniones(buscar: buscar)
             error = nil
@@ -152,16 +190,30 @@ struct ListaView: View {
         let acceso = url.startAccessingSecurityScopedResource()
         defer { if acceso { url.stopAccessingSecurityScopedResource() } }
         await subir(url, titulo: url.deletingPathExtension().lastPathComponent)
+        // lo que llega de otra app queda en la carpeta Inbox de la app: ya no hace falta
+        if url.path().contains("/Inbox/") { try? FileManager.default.removeItem(at: url) }
     }
 
-    private func subir(_ archivo: URL, titulo: String?, marcas: [Marca] = [], notas: String = "") async {
+    /// esGrabacion: viene de la grabadora del iPhone; si no hay conexión queda guardada para mandarla después.
+    private func subir(_ archivo: URL, titulo: String?, marcas: [Marca] = [], notas: String = "",
+                       fotos: [(Data, Double?)] = [], esGrabacion: Bool = false) async {
         subiendo = true
         defer { subiendo = false }
         do {
-            try await API(ajustes: ajustes).subir(archivo: archivo, titulo: titulo, marcas: marcas, notas: notas)
+            let api = try API(ajustes: ajustes)
+            let id = try await api.subir(archivo: archivo, titulo: titulo, marcas: marcas, notas: notas)
+            for foto in fotos { try? await api.subirFoto(id, jpeg: foto.0, seg: foto.1) }
+            if esGrabacion { try? FileManager.default.removeItem(at: archivo) }
             await cargar()
         } catch {
-            self.error = "No se pudo subir: \(error.localizedDescription)"
+            let sinConexion = error is URLError
+            if esGrabacion || sinConexion,
+               (try? cola.agregar(audio: archivo, titulo: titulo, marcas: marcas, notas: notas, fotos: fotos)) != nil {
+                if esGrabacion { try? FileManager.default.removeItem(at: archivo) }
+                self.error = "Sin conexión con el server: la grabación quedó guardada y se manda sola después."
+            } else {
+                self.error = "No se pudo subir: \(error.localizedDescription)"
+            }
         }
     }
 

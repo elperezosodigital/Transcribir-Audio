@@ -37,10 +37,21 @@ def modelo():
         return _modelo
 
 
+def _filtros() -> list[str]:
+    """Limpieza previa: corta los graves (golpes, aire acondicionado) y empareja el volumen.
+    Quitar ruido es opcional: con audio bueno, filtrar de más empeora la transcripción."""
+    filtros = []
+    if config.LIMPIAR_AUDIO:
+        filtros += ["highpass=f=80", "loudnorm=I=-16:TP=-1.5:LRA=11"]
+    if config.QUITAR_RUIDO:
+        filtros.insert(0, "afftdn=nr=12:nf=-25")
+    return ["-af", ",".join(filtros)] if filtros else []
+
+
 def cargar_audio(ruta: Path) -> np.ndarray:
     """Decodifica cualquier formato con ffmpeg a 16 kHz mono."""
     proc = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(ruta), "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(ruta), *_filtros(), "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
         capture_output=True,
     )
     if proc.returncode != 0:
@@ -49,7 +60,7 @@ def cargar_audio(ruta: Path) -> np.ndarray:
 
 
 def transcribir(ruta: Path, personas: int | None = None, idioma: str | None = None,
-                palabras: str | None = None) -> tuple[list[dict], str, float]:
+                palabras: str | None = None, huellas: dict | None = None) -> tuple[list[dict], str, float]:
     """Devuelve (segmentos, idioma, duración en segundos).
 
     idioma: "es", "en"... para forzarlo en esta grabación (si no, el del .env o lo detecta solo).
@@ -82,7 +93,13 @@ def transcribir(ruta: Path, personas: int | None = None, idioma: str | None = No
         from . import hablantes
 
         try:
-            resultado = hablantes.asignar(resultado, hablantes.turnos(audio, personas))
+            turnos_ = hablantes.turnos(audio, personas)
+            resultado = hablantes.asignar(resultado, turnos_)
+            if huellas is not None and config.RECORDAR_VOCES:
+                try:  # la huella de cada voz, para reconocer a la gente de siempre
+                    huellas.update(hablantes.huellas(audio, turnos_))
+                except Exception:
+                    log.exception("No se pudieron calcular las huellas de voz de %s", ruta.name)
         except Exception:  # si falla, la transcripción sirve igual, sin hablantes
             log.exception("No se pudo separar quién habla en %s", ruta.name)
     return resultado, info.language, info.duration

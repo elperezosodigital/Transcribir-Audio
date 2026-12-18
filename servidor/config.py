@@ -54,3 +54,18 @@ UMBRAL_HABLANTES = float(os.environ.get("UMBRAL_HABLANTES", "0.7"))
 # Sacar tareas, decisiones, preguntas abiertas, fechas, capítulos y datos de la obra de cada grabación.
 # Suma unos minutos por reunión en un procesador sin tarjeta de video. "no" para apagarlo.
 PUNTOS_ACTIVO = os.environ.get("PUNTOS_ACTIVO", "si").lower() in ("si", "sí", "1", "true", "yes")
+
+# Recordar las voces: cuando nombrás a alguien en la app, lo reconoce solo en las grabaciones siguientes.
+# UMBRAL_VOZ más alto = solo pone el nombre si está muy seguro.
+RECORDAR_VOCES = os.environ.get("RECORDAR_VOCES", "si").lower() in ("si", "sí", "1", "true", "yes")
+UMBRAL_VOZ = float(os.environ.get("UMBRAL_VOZ", "0.6"))
+
+# Limpieza del audio antes de transcribir (filtro de graves y volumen parejo). QUITAR_RUIDO solo si el audio es malo.
+LIMPIAR_AUDIO = os.environ.get("LIMPIAR_AUDIO", "si").lower() in ("si", "sí", "1", "true", "yes")
+QUITAR_RUIDO = os.environ.get("QUITAR_RUIDO", "no").lower() in ("si", "sí", "1", "true", "yes")
+
+# Borrar el audio (no el texto) de las reuniones con más de tantos días. 0 = nunca.
+DIAS_GUARDAR_AUDIO = int(os.environ.get("DIAS_GUARDAR_AUDIO", "0"))
+
+FOTOS = DATOS / "fotos"
+FOTOS.mkdir(parents=True, exist_ok=True)

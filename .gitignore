@@ -11,3 +11,6 @@ ios/*.xcodeproj/
 ios/build/
 xcuserdata/
 .pytest_cache/
+
+# lo arma xcodegen a partir de project.yml
+ios/Info.plist
