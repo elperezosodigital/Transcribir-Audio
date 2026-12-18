@@ -77,10 +77,20 @@ def _correr(usuario: str, *args: str, timeout: int = 180) -> str:
     )
     salida = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
-        if "plaud login" in salida or "AUTH" in salida:
+        # Ojo: con una cuenta de Plaud vieja ("Portal"), `recordings` falla con un texto que también dice
+        # "run `plaud login`" aunque la sesión esté bien. Eso NO es sesión vencida: se usa el modo portal.
+        if _es_sesion_vencida(salida):
+            log.warning("Plaud de %s pide volver a iniciar sesión. Respuesta: %s", usuario, salida.strip()[:300])
             raise PlaudError(f"La sesión de Plaud de {usuario} venció. Volvé a conectarla en la app: Cuenta > Plaud.")
         raise PlaudError(f"plaud {' '.join(args)} falló: {salida.strip()[:500]}")
     return proc.stdout
+
+
+def _es_sesion_vencida(salida: str) -> bool:
+    if "legacy portal" in salida.lower() or "not available with the identity link" in salida:
+        return False
+    return ("AUTH_FAILED" in salida or "Token invalid or expired" in salida or "Not authenticated" in salida
+            or "AUTH_REQUIRED" in salida)
 
 
 def _a_iso(valor) -> str | None:
@@ -173,6 +183,9 @@ _modo: dict[str, str] = {}  # por usuario: "v2" o "portal"
 
 def grabaciones_recientes(usuario: str, dias: int = config.PLAUD_DIAS) -> list[Grabacion]:
     desde = datetime.now(timezone.utc) - timedelta(days=dias)
+    sesion = carpeta_usuario(usuario) / ".plaud"
+    if (sesion / "tokens.json").exists() and not (sesion / "tokens-identity.json").exists():
+        _modo[usuario] = "portal"  # cuenta de Plaud vieja: el CLI la guarda como "Portal" y no tiene `recordings`
     if _modo.get(usuario) != "portal":
         try:
             lista = _listar_v2(usuario, int(desde.timestamp() * 1000))
