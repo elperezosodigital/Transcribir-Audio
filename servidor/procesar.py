@@ -4,7 +4,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, db, plaud, resumen
+from . import config, db, extraer, plaud, resumen, vocabulario
 from .transcribir import transcribir
 
 log = logging.getLogger("procesar")
@@ -71,7 +71,7 @@ def resumir(id_: int) -> None:
     if not resumen.disponible():
         db.actualizar(id_, estado="listo", error=f"Sin resumen: Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
         return
-    texto = resumen.resumir(d["segmentos"], d["plantilla"], d["instrucciones"], d["hablantes"])
+    texto = resumen.resumir(d["segmentos"], d["plantilla"], d["instrucciones"], d["hablantes"], apuntes(d))
     if _borrada(id_):
         return
     db.actualizar(id_, resumen=texto)
@@ -80,8 +80,34 @@ def resumir(id_: int) -> None:
     except Exception:
         log.exception("No se pudo armar el mapa mental de %s", d["titulo"])
         mapa = None
+    if _borrada(id_):
+        return
+    db.actualizar(id_, mapa=mapa)
+    # Los puntos clave se sacan solos la primera vez (o al volver a transcribir). Al cambiar de
+    # plantilla no se rehacen: se conservan las tareas ya tildadas. Se pueden rehacer desde la app.
+    if config.PUNTOS_ACTIVO and d["puntos_estado"] is None:
+        extraer.procesar(id_)
     if not _borrada(id_):
-        db.actualizar(id_, mapa=mapa, estado="listo", error=None)
+        db.actualizar(id_, estado="listo", error=None)
+
+
+def apuntes(d: dict) -> str:
+    """Notas y momentos marcados por el usuario, para que el resumen los tenga en cuenta."""
+    partes = []
+    if (d.get("notas") or "").strip():
+        partes.append("NOTAS QUE ESCRIBIÓ EL USUARIO (son confiables; usalas para completar y corregir nombres):\n"
+                      + d["notas"].strip()[:3000])
+    if d.get("marcas"):
+        partes.append("MOMENTOS QUE EL USUARIO MARCÓ COMO IMPORTANTES (dales prioridad):\n" + "\n".join(
+            f"- [{resumen.marca(m['seg'])}]" + (f" {m['nota']}" if m.get("nota") else "") for m in d["marcas"][:40]))
+    return ("\n\n" + "\n\n".join(partes)) if partes else ""
+
+
+def ajustes_de_transcripcion(fila) -> tuple[str | None, str | None, list[dict]]:
+    """(idioma, palabras para Whisper, correcciones) según el vocabulario del usuario y el cliente de la reunión."""
+    vocab = db.vocabulario(fila["usuario_id"])
+    cliente = db.cliente(fila["cliente_id"], fila["usuario_id"]) or {}
+    return cliente.get("idioma") or None, vocabulario.pista(vocab["palabras"], cliente.get("palabras")), vocab["reemplazos"]
 
 
 def procesar(fila) -> None:
@@ -105,12 +131,14 @@ def procesar(fila) -> None:
 
         db.actualizar(id_, estado="transcribiendo", error=None)
         inicio = time.time()
-        segmentos, idioma, duracion = transcribir(Path(audio), fila["personas"])
+        idioma_fijo, palabras, reemplazos = ajustes_de_transcripcion(fila)
+        segmentos, idioma, duracion = transcribir(Path(audio), fila["personas"], idioma_fijo, palabras)
+        segmentos, _ = vocabulario.corregir_segmentos(segmentos, reemplazos)
         if _borrada(id_):
             return
         # Al volver a transcribir, los nombres puestos a mano ya no corresponden a las mismas voces
         db.actualizar(id_, segmentos=segmentos, idioma=idioma, duracion_seg=int(duracion), hablantes=None,
-                      mapa=None, estado="resumiendo" if config.RESUMEN_ACTIVO else "listo")
+                      mapa=None, puntos_estado=None, estado="resumiendo" if config.RESUMEN_ACTIVO else "listo")
         log.info("Transcrita %s en %.0f s", fila["titulo"], time.time() - inicio)
 
         if config.RESUMEN_ACTIVO and segmentos:
@@ -176,5 +204,12 @@ def ciclo() -> None:
         estado["ultima_revision"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         for fila in db.pendientes():
             procesar(fila)
+        for id_ in db.pendientes_de_puntos():  # pedidos de "volver a sacar los puntos clave"
+            if resumen.disponible():
+                estado["trabajando_en"] = "Puntos clave"
+                extraer.procesar(id_)
+                estado["trabajando_en"] = None
+            else:
+                db.actualizar(id_, puntos_estado="error")
         _despertar.wait(config.MINUTOS_ENTRE_REVISIONES * 60)
         _despertar.clear()

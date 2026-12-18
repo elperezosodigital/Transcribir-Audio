@@ -4,7 +4,8 @@ import UIKit
 
 /// Graba con el micrófono del iPhone y manda el audio al server.
 struct GrabadoraView: View {
-    let alTerminar: (URL, String?) -> Void
+    /// archivo, título, momentos marcados y notas escritas mientras se grababa
+    let alTerminar: (URL, String?, [Marca], String) -> Void
 
     @Environment(\.dismiss) private var cerrar
     @State private var grabador: AVAudioRecorder?
@@ -13,6 +14,8 @@ struct GrabadoraView: View {
     @State private var archivo: URL?
     @State private var error: String?
     @State private var reloj: Timer?
+    @State private var marcas: [Marca] = []
+    @State private var notas = ""
 
     private var grabando: Bool { grabador?.isRecording == true }
 
@@ -34,11 +37,33 @@ struct GrabadoraView: View {
                         .foregroundStyle(.red)
                 }
 
+                if grabando {
+                    Button {
+                        marcas.append(Marca(seg: (Double(grabador?.currentTime ?? Double(segundos)) * 10).rounded() / 10, nota: ""))
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    } label: {
+                        Label(marcas.isEmpty ? "Marcar este momento" : "Marcar este momento (\(marcas.count))", systemImage: "flag.fill")
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                if grabando || archivo != nil {
+                    if let ultima = marcas.indices.last {
+                        TextField("Nota para la marca de \(Formato.marca(marcas[ultima].seg)) (opcional)", text: $marcas[ultima].nota)
+                            .textFieldStyle(.roundedBorder)
+                            .padding(.horizontal)
+                    }
+                    TextField("Notas: medidas, nombres, lo que no quieras olvidar", text: $notas, axis: .vertical)
+                        .lineLimit(2 ... 5)
+                        .textFieldStyle(.roundedBorder)
+                        .padding(.horizontal)
+                }
+
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
 
                 if archivo != nil && !grabando {
                     Button("Enviar al server para transcribir") {
-                        if let archivo { alTerminar(archivo, titulo.isEmpty ? nil : titulo) }
+                        if let archivo { alTerminar(archivo, titulo.isEmpty ? nil : titulo, marcas, notas) }
                         cerrar()
                     }
                     .buttonStyle(.borderedProminent)
@@ -80,6 +105,7 @@ struct GrabadoraView: View {
                 grabador = g
                 archivo = destino
                 segundos = 0
+                marcas = []
                 error = nil
                 UIApplication.shared.isIdleTimerDisabled = true
                 reloj = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in segundos += 1 }

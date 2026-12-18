@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from . import config
 
 _lock = threading.Lock()
+JSON_EXTRA = {"marcas": [], "capitulos": [], "datos": {}, "etiquetas": []}  # columnas JSON y su valor vacío
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS reuniones (
@@ -43,6 +44,36 @@ CREATE TABLE IF NOT EXISTS preguntas (
     estado      TEXT NOT NULL DEFAULT 'pendiente',  -- pendiente | pensando | listo | error
     creada_en   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS puntos (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    reunion_id  INTEGER NOT NULL REFERENCES reuniones(id) ON DELETE CASCADE,
+    usuario_id  INTEGER NOT NULL,
+    tipo        TEXT NOT NULL,              -- tarea | decision | pregunta | fecha
+    texto       TEXT NOT NULL,
+    quien       TEXT,                       -- a quién le toca (tareas)
+    cuando      TEXT,                       -- la fecha tal como se dijo ("el martes que viene")
+    fecha       TEXT,                       -- AAAA-MM-DD si se pudo calcular
+    hora        TEXT,                       -- HH:MM si se dijo
+    inicio      REAL,                       -- segundo de la grabación de donde sale
+    hecho       INTEGER NOT NULL DEFAULT 0,
+    manual      INTEGER NOT NULL DEFAULT 0, -- 1 = lo escribió el usuario (no se pisa al volver a extraer)
+    creada_en   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS puntos_reunion ON puntos(reunion_id);
+CREATE TABLE IF NOT EXISTS clientes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    usuario_id  INTEGER NOT NULL,
+    nombre      TEXT NOT NULL,
+    notas       TEXT,
+    idioma      TEXT,                       -- es | en | vacío = detectar solo
+    palabras    TEXT,                       -- nombres y términos propios de este cliente, uno por línea
+    creado_en   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS vocabulario (
+    usuario_id  INTEGER PRIMARY KEY,
+    palabras    TEXT NOT NULL DEFAULT '',   -- nombres, marcas y términos, uno por línea
+    reemplazos  TEXT NOT NULL DEFAULT '[]'  -- JSON: [{"de": "cuarzo calacata", "a": "cuarzo Calacatta"}]
+);
 CREATE TABLE IF NOT EXISTS sesiones (
     token_hash TEXT PRIMARY KEY,
     usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
@@ -69,6 +100,13 @@ def conectar() -> sqlite3.Connection:
         "plantilla": "TEXT",       # plantilla de resumen elegida (ver resumen.PLANTILLAS)
         "instrucciones": "TEXT",   # pedido propio para la plantilla "personalizada"
         "mapa": "TEXT",            # JSON del mapa mental: {"texto": ..., "hijos": [...]}
+        "cliente_id": "INTEGER",   # cliente (carpeta) al que pertenece
+        "marcas": "TEXT",          # JSON: [{"seg": 125.0, "nota": "medida de la cocina"}] momentos marcados
+        "notas": "TEXT",           # notas escritas a mano por el usuario
+        "capitulos": "TEXT",       # JSON: [{"inicio": 0.0, "titulo": "Cocina"}]
+        "datos": "TEXT",           # JSON con los datos de la obra (dirección, materiales, medidas...)
+        "etiquetas": "TEXT",       # JSON: ["cocina", "presupuesto"]
+        "puntos_estado": "TEXT",   # NULL = nunca se sacaron | pendiente | listo | error
     }
     for nombre, tipo in nuevas.items():
         if nombre not in columnas:
@@ -98,7 +136,7 @@ def crear(usuario_id: int, origen: str, origen_id: str, titulo: str, grabada_en:
 
 
 def actualizar(id_: int, **campos) -> None:
-    for clave in ("segmentos", "hablantes", "mapa"):
+    for clave in ("segmentos", "hablantes", "mapa", *JSON_EXTRA):
         if clave in campos and campos[clave] is not None and not isinstance(campos[clave], str):
             campos[clave] = json.dumps(campos[clave], ensure_ascii=False)
     campos["actualizada_en"] = _ahora()
@@ -117,18 +155,24 @@ def pendientes(usuario_id: int | None = None) -> list[sqlite3.Row]:
         return _con.execute(sql + " ORDER BY id", args).fetchall()
 
 
-def listar(usuario_id: int, buscar: str | None = None, limite: int = 200) -> list[dict]:
-    sql = ("SELECT id, origen, titulo, grabada_en, duracion_seg, estado, idioma, actualizada_en,"
+def listar(usuario_id: int, buscar: str | None = None, limite: int = 200, cliente_id: int | None = None) -> list[dict]:
+    sql = ("SELECT id, origen, titulo, grabada_en, duracion_seg, estado, idioma, actualizada_en, cliente_id, etiquetas,"
            " substr(coalesce(resumen,''),1,400) AS vista_previa FROM reuniones")
     sql += " WHERE estado != 'borrada' AND usuario_id=?"
     args: list = [usuario_id]
+    if cliente_id is not None:
+        sql += " AND cliente_id=?"
+        args.append(cliente_id)
     if buscar:
         sql += " AND (titulo LIKE ? OR segmentos LIKE ? OR resumen LIKE ?)"
         args += [f"%{buscar}%"] * 3
     sql += " ORDER BY coalesce(grabada_en, creada_en) DESC LIMIT ?"
     args.append(limite)
     with _lock:
-        return [dict(r) for r in _con.execute(sql, args).fetchall()]
+        filas = [dict(r) for r in _con.execute(sql, args).fetchall()]
+    for f in filas:
+        f["etiquetas"] = json.loads(f["etiquetas"]) if f["etiquetas"] else []
+    return filas
 
 
 def obtener(id_: int) -> dict | None:
@@ -140,6 +184,8 @@ def obtener(id_: int) -> dict | None:
     datos["segmentos"] = json.loads(datos["segmentos"]) if datos["segmentos"] else []
     datos["hablantes"] = json.loads(datos["hablantes"]) if datos.get("hablantes") else {}
     datos["mapa"] = json.loads(datos["mapa"]) if datos.get("mapa") else None
+    for clave, vacio in JSON_EXTRA.items():
+        datos[clave] = json.loads(datos[clave]) if datos.get(clave) else type(vacio)()
     return datos
 
 
@@ -150,6 +196,7 @@ def borrar(id_: int) -> dict | None:
         actualizar(id_, estado="borrada", segmentos="[]", resumen=None, mapa=None)
         with _lock, _con:
             _con.execute("DELETE FROM preguntas WHERE reunion_id=?", (id_,))
+            _con.execute("DELETE FROM puntos WHERE reunion_id=?", (id_,))
     return datos
 
 
@@ -183,6 +230,156 @@ def actualizar_pregunta(id_: int, **campos) -> None:
 def borrar_preguntas(reunion_id: int) -> None:
     with _lock, _con:
         _con.execute("DELETE FROM preguntas WHERE reunion_id=?", (reunion_id,))
+
+
+# ---- Puntos clave: tareas, decisiones, preguntas abiertas y fechas ----------------------------
+
+TIPOS_PUNTO = ("tarea", "decision", "pregunta", "fecha")
+_COLUMNAS_PUNTO = "id, reunion_id, tipo, texto, quien, cuando, fecha, hora, inicio, hecho, manual"
+
+
+def _punto(f) -> dict:
+    d = dict(f)
+    d["hecho"], d["manual"] = bool(d["hecho"]), bool(d["manual"])
+    return d
+
+
+def crear_punto(reunion_id: int, usuario_id: int, tipo: str, texto: str, quien: str | None = None,
+                cuando: str | None = None, fecha: str | None = None, hora: str | None = None,
+                inicio: float | None = None, manual: bool = False) -> int:
+    with _lock, _con:
+        return _con.execute(
+            "INSERT INTO puntos (reunion_id, usuario_id, tipo, texto, quien, cuando, fecha, hora, inicio, manual, creada_en)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (reunion_id, usuario_id, tipo, texto, quien, cuando, fecha, hora, inicio, int(manual), _ahora())).lastrowid
+
+
+def puntos(reunion_id: int) -> list[dict]:
+    with _lock:
+        return [_punto(f) for f in _con.execute(
+            f"SELECT {_COLUMNAS_PUNTO} FROM puntos WHERE reunion_id=? ORDER BY coalesce(inicio, 1e12), id", (reunion_id,))]
+
+
+def punto(id_: int, usuario_id: int) -> dict | None:
+    with _lock:
+        f = _con.execute(f"SELECT {_COLUMNAS_PUNTO} FROM puntos WHERE id=? AND usuario_id=?", (id_, usuario_id)).fetchone()
+    return _punto(f) if f else None
+
+
+def actualizar_punto(id_: int, **campos) -> None:
+    columnas = ", ".join(f"{k}=?" for k in campos)
+    with _lock, _con:
+        _con.execute(f"UPDATE puntos SET {columnas} WHERE id=?", (*campos.values(), id_))
+
+
+def borrar_punto(id_: int) -> None:
+    with _lock, _con:
+        _con.execute("DELETE FROM puntos WHERE id=?", (id_,))
+
+
+def reemplazar_puntos(reunion_id: int, usuario_id: int, nuevos: list[dict]) -> None:
+    """Guarda lo que sacó la IA. Lo escrito a mano se conserva, y lo ya tildado como hecho sigue tildado."""
+    with _lock, _con:
+        hechos = {(f["tipo"], f["texto"].strip().lower()) for f in _con.execute(
+            "SELECT tipo, texto FROM puntos WHERE reunion_id=? AND hecho=1 AND manual=0", (reunion_id,))}
+        _con.execute("DELETE FROM puntos WHERE reunion_id=? AND manual=0", (reunion_id,))
+        ahora = _ahora()
+        for p in nuevos:
+            _con.execute(
+                "INSERT INTO puntos (reunion_id, usuario_id, tipo, texto, quien, cuando, fecha, hora, inicio, hecho, creada_en)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (reunion_id, usuario_id, p["tipo"], p["texto"], p.get("quien"), p.get("cuando"), p.get("fecha"),
+                 p.get("hora"), p.get("inicio"), int((p["tipo"], p["texto"].strip().lower()) in hechos), ahora))
+
+
+def pendientes_de_puntos() -> list[int]:
+    """Reuniones a las que el usuario pidió (volver a) sacarles los puntos clave."""
+    with _lock:
+        return [f["id"] for f in _con.execute(
+            "SELECT id FROM reuniones WHERE puntos_estado='pendiente' AND estado IN ('listo','error') ORDER BY id")]
+
+
+def puntos_de_usuario(usuario_id: int, tipos: tuple[str, ...] = ("tarea",), solo_abiertos: bool = True,
+                      cliente_id: int | None = None, limite: int = 500) -> list[dict]:
+    """Puntos de todas las reuniones del usuario, con el título de la reunión de donde salen."""
+    sql = (f"SELECT {', '.join('p.' + c for c in _COLUMNAS_PUNTO.split(', '))}, r.titulo AS reunion, r.grabada_en,"
+           " r.cliente_id, c.nombre AS cliente FROM puntos p JOIN reuniones r ON r.id = p.reunion_id"
+           " LEFT JOIN clientes c ON c.id = r.cliente_id"
+           f" WHERE p.usuario_id=? AND r.estado != 'borrada' AND p.tipo IN ({','.join('?' * len(tipos))})")
+    args: list = [usuario_id, *tipos]
+    if solo_abiertos:
+        sql += " AND p.hecho=0"
+    if cliente_id is not None:
+        sql += " AND r.cliente_id=?"
+        args.append(cliente_id)
+    sql += " ORDER BY p.hecho, coalesce(p.fecha, '9999'), coalesce(r.grabada_en, r.creada_en) DESC, p.id LIMIT ?"
+    with _lock:
+        return [_punto(f) for f in _con.execute(sql, (*args, limite))]
+
+
+# ---- Clientes (carpetas) ---------------------------------------------------------------------
+
+def clientes(usuario_id: int) -> list[dict]:
+    with _lock:
+        return [dict(f) for f in _con.execute(
+            "SELECT c.id, c.nombre, c.notas, c.idioma, c.palabras,"
+            " (SELECT count(*) FROM reuniones r WHERE r.cliente_id=c.id AND r.estado != 'borrada') AS reuniones,"
+            " (SELECT count(*) FROM puntos p JOIN reuniones r ON r.id=p.reunion_id WHERE r.cliente_id=c.id"
+            "   AND r.estado != 'borrada' AND p.tipo='tarea' AND p.hecho=0) AS pendientes"
+            " FROM clientes c WHERE c.usuario_id=? ORDER BY c.nombre COLLATE NOCASE", (usuario_id,))]
+
+
+def cliente(id_: int | None, usuario_id: int) -> dict | None:
+    if id_ is None:
+        return None
+    with _lock:
+        f = _con.execute("SELECT id, nombre, notas, idioma, palabras FROM clientes WHERE id=? AND usuario_id=?",
+                         (id_, usuario_id)).fetchone()
+    return dict(f) if f else None
+
+
+def crear_cliente(usuario_id: int, nombre: str) -> int:
+    with _lock, _con:
+        return _con.execute("INSERT INTO clientes (usuario_id, nombre, creado_en) VALUES (?,?,?)",
+                            (usuario_id, nombre, _ahora())).lastrowid
+
+
+def actualizar_cliente(id_: int, **campos) -> None:
+    columnas = ", ".join(f"{k}=?" for k in campos)
+    with _lock, _con:
+        _con.execute(f"UPDATE clientes SET {columnas} WHERE id=?", (*campos.values(), id_))
+
+
+def borrar_cliente(id_: int) -> None:
+    """Las reuniones no se borran: quedan sin cliente."""
+    with _lock, _con:
+        _con.execute("UPDATE reuniones SET cliente_id=NULL WHERE cliente_id=?", (id_,))
+        _con.execute("DELETE FROM clientes WHERE id=?", (id_,))
+
+
+# ---- Vocabulario propio y correcciones -------------------------------------------------------
+
+def vocabulario(usuario_id: int) -> dict:
+    with _lock:
+        f = _con.execute("SELECT palabras, reemplazos FROM vocabulario WHERE usuario_id=?", (usuario_id,)).fetchone()
+    return {"palabras": f["palabras"], "reemplazos": json.loads(f["reemplazos"])} if f else {"palabras": "", "reemplazos": []}
+
+
+def guardar_vocabulario(usuario_id: int, palabras: str, reemplazos: list[dict]) -> None:
+    with _lock, _con:
+        _con.execute(
+            "INSERT INTO vocabulario (usuario_id, palabras, reemplazos) VALUES (?,?,?)"
+            " ON CONFLICT(usuario_id) DO UPDATE SET palabras=excluded.palabras, reemplazos=excluded.reemplazos",
+            (usuario_id, palabras, json.dumps(reemplazos, ensure_ascii=False)))
+
+
+def reuniones_con_texto(usuario_id: int) -> list[dict]:
+    """Para buscar en todas las grabaciones: id, título, fecha y segmentos de cada una."""
+    with _lock:
+        filas = _con.execute(
+            "SELECT id, titulo, grabada_en, creada_en, segmentos, resumen, notas, hablantes FROM reuniones"
+            " WHERE usuario_id=? AND estado != 'borrada' ORDER BY coalesce(grabada_en, creada_en) DESC", (usuario_id,)).fetchall()
+    return [dict(f) for f in filas]
 
 
 # ---- Usuarios y sesiones ---------------------------------------------------------------------

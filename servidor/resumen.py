@@ -5,7 +5,7 @@ import json
 import httpx
 
 from . import config
-from .transcribir import como_texto
+from .transcribir import como_texto, marca
 
 # Cada plantilla es la lista de secciones que tiene que tener el resumen. Para sumar una nueva,
 # agregá una entrada acá: la app la muestra sola (la pide a /api/plantillas).
@@ -174,16 +174,20 @@ def _aviso_hablantes(segmentos: list[dict]) -> str:
     return "La transcripción no dice quién habla."
 
 
-def _chat(mensajes: list[dict], como_json: bool = False) -> str:
+def _chat(mensajes: list[dict], como_json: bool = False, esquema: dict | None = None,
+          temperatura: float = 0.2) -> str:
+    """esquema: un JSON Schema; Ollama obliga al modelo a responder con esa forma exacta."""
     cuerpo = {
         "model": config.MODELO_RESUMEN,
         "messages": mensajes,
         "stream": False,
-        "options": {"num_ctx": 32768, "temperature": 0.2},
+        "options": {"num_ctx": 32768, "temperature": temperatura},
         # deja el modelo cargado un rato: la siguiente pregunta sobre la misma reunión sale más rápido
         "keep_alive": "30m",
     }
-    if como_json:
+    if esquema:
+        cuerpo["format"] = esquema
+    elif como_json:
         cuerpo["format"] = "json"
     resp = httpx.post(f"{config.OLLAMA_URL}/api/chat", json=cuerpo, timeout=60 * 60)  # en CPU tarda minutos
     resp.raise_for_status()
@@ -191,7 +195,8 @@ def _chat(mensajes: list[dict], como_json: bool = False) -> str:
 
 
 def resumir(segmentos: list[dict], plantilla: str | None = None, instrucciones: str | None = None,
-            nombres: dict | None = None) -> str:
+            nombres: dict | None = None, apuntes: str = "") -> str:
+    """apuntes: notas y momentos marcados por el usuario durante la grabación (van antes de la transcripción)."""
     p = PLANTILLAS.get(plantilla or PLANTILLA_DEFECTO, PLANTILLAS[PLANTILLA_DEFECTO])
     if p is PLANTILLAS["personalizada"]:
         pedido = (instrucciones or "").strip() or "Hacé un resumen útil con las secciones que creas convenientes."
@@ -203,7 +208,7 @@ Abajo está la transcripción automática de una grabación. Puede tener errores
 {_aviso_hablantes(segmentos)}
 Escribí SIEMPRE en español, en Markdown. {formato}
 
-No inventes nada que no esté en la transcripción.
+No inventes nada que no esté en la transcripción.{apuntes}
 
 TRANSCRIPCIÓN:
 {_contexto(segmentos, nombres)}"""

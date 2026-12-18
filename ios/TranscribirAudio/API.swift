@@ -52,7 +52,7 @@ struct API {
         return try JSONDecoder().decode(SesionIniciada.self, from: datos)
     }
 
-    private func pedido(_ ruta: String, metodo: String = "GET", consulta: [URLQueryItem] = []) -> URLRequest {
+    func pedido(_ ruta: String, metodo: String = "GET", consulta: [URLQueryItem] = []) -> URLRequest {
         var componentes = URLComponents(url: base.appending(path: ruta), resolvingAgainstBaseURL: false)!
         if !consulta.isEmpty { componentes.queryItems = consulta }
         var p = URLRequest(url: componentes.url!)
@@ -62,7 +62,7 @@ struct API {
         return p
     }
 
-    private func enviar(_ p: URLRequest) async throws -> Data {
+    func enviar(_ p: URLRequest) async throws -> Data {
         let (datos, respuesta) = try await URLSession.shared.data(for: p)
         let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
         if codigo == 401 { throw ErrorAPI.sesionVencida }
@@ -72,7 +72,7 @@ struct API {
         return datos
     }
 
-    private func json<T: Decodable>(_ p: URLRequest) async throws -> T {
+    func json<T: Decodable>(_ p: URLRequest) async throws -> T {
         try JSONDecoder().decode(T.self, from: try await enviar(p))
     }
 
@@ -108,7 +108,8 @@ struct API {
         return destino
     }
 
-    func subir(archivo: URL, titulo: String?) async throws {
+    /// marcas y notas: los momentos marcados y lo que escribiste mientras grababas.
+    func subir(archivo: URL, titulo: String?, marcas: [Marca] = [], notas: String = "") async throws {
         let limite = "Limite-\(UUID().uuidString)"
         var p = pedido("api/reuniones", metodo: "POST")
         p.timeoutInterval = 600
@@ -118,6 +119,12 @@ struct API {
         func agregar(_ s: String) { cuerpo.append(Data(s.utf8)) }
         if let titulo, !titulo.isEmpty {
             agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"titulo\"\r\n\r\n\(titulo)\r\n")
+        }
+        if !marcas.isEmpty, let datos = try? JSONEncoder().encode(marcas) {
+            agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"marcas\"\r\n\r\n\(String(decoding: datos, as: UTF8.self))\r\n")
+        }
+        if !notas.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"notas\"\r\n\r\n\(notas)\r\n")
         }
         agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"\(archivo.lastPathComponent)\"\r\n")
         agregar("Content-Type: application/octet-stream\r\n\r\n")
