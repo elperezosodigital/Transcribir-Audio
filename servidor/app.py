@@ -4,6 +4,7 @@ Iniciar:  python -m servidor.app
 """
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import buscar as buscador, config, db, exportar, hablantes, plaud, procesar, resumen, vocabulario
+from . import buscar as buscador, config, db, exportar, hablantes, plaud, procesar, resumen, vigilante, vocabulario
 from .transcribir import como_srt
 
 log = logging.getLogger("app")
@@ -95,6 +96,46 @@ def ver_estado(usuario: Usuario):
     return {**procesar.estado, "pendientes": len(db.pendientes(usuario["id"])), "modelo_whisper": config.MODELO_WHISPER,
             "plaud_activo": config.PLAUD_ACTIVO, "plaud_conectado": plaud.conectado(usuario["usuario"]),
             "resumen_activo": config.RESUMEN_ACTIVO}
+
+
+@app.get("/api/ocupado")
+def ocupado():
+    """Lo consulta el vigilante (sin sesión) para no reiniciar el server en medio de una transcripción."""
+    return {"ocupado": procesar.estado["trabajando_en"] is not None}
+
+
+def _ultima_version_app() -> dict:
+    """Versión de la app de iPhone que está en el código del server (la última que se subió a TestFlight)."""
+    try:
+        texto = (config.RAIZ / "ios" / "project.yml").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    version = re.search(r'MARKETING_VERSION:\s*"?([\d.]+)', texto)
+    build = re.search(r'CURRENT_PROJECT_VERSION:\s*"?(\d+)', texto)
+    return {"app_version": version.group(1) if version else None, "app_build": int(build.group(1)) if build else None}
+
+
+@app.get("/api/version")
+def ver_version(usuario: Usuario):
+    try:
+        estado = json.loads(vigilante.ESTADO.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        estado = {}
+    try:
+        commit, fecha = vigilante.git("log", "-1", "--format=%h|%cI", timeout=10).split("|")
+    except Exception:
+        commit, fecha = None, None
+    return {"commit": commit, "fecha": fecha, "ultima_revision": estado.get("ultima_revision"),
+            "actualizado_en": estado.get("actualizado_en"), "ultimo_error": estado.get("ultimo_error"),
+            "actualiza_solo": os.environ.get("TRANSCRIBIR_VIGILADO") == "1" and vigilante.ACTUALIZAR_SOLO,
+            "minutos_actualizar": vigilante.MINUTOS_ACTUALIZAR, **_ultima_version_app()}
+
+
+@app.post("/api/actualizar")
+def actualizar_ahora(usuario: Usuario):
+    """Pide al vigilante que busque cambios en GitHub ya, sin esperar los 5 minutos."""
+    vigilante.PEDIDO.touch()
+    return {"ok": True}
 
 
 @app.get("/api/reuniones")

@@ -134,15 +134,40 @@ Los audios que alguien tire en `datos\celular\<usuario>` se cargan a nombre de e
 
 ## Actualizar el server
 
+Se actualiza solo. `iniciar.bat` arranca el **vigilante** (`python -m servidor.vigilante`), que:
+
+- cada 5 minutos se fija si hay cambios nuevos en GitHub;
+- si los hay, espera a que el server no esté transcribiendo, hace `git pull`, instala paquetes nuevos si cambió
+  `requirements.txt` y reinicia el server;
+- si el server se cae, lo vuelve a levantar.
+
+Desde la app: Cuenta > Versión > **Actualizar el server ahora** lo hace sin esperar los 5 minutos.
+El registro queda en `datos\actualizaciones.log`. Se ajusta en el `.env` con `MINUTOS_ACTUALIZAR` y
+`ACTUALIZAR_SOLO=no` para apagarlo.
+
+**Para que funcione**, la carpeta tiene que ser un `git clone` (no un .zip descargado) y no hay que editar a mano
+los archivos del programa (lo tuyo va en `.env` y `datos\`, que git no toca).
+
+### Pasar de la versión anterior (una sola vez)
+
 En PowerShell, dentro de la carpeta del programa:
 
 ```powershell
 git pull
-.venv\Scripts\activate
-pip install -r requirements.txt
+schtasks /End /TN "Transcribir Audio"
+taskkill /IM python.exe /F
+schtasks /Run /TN "Transcribir Audio"
 ```
 
-Después reiniciá el server (o la PC). La base de datos se actualiza sola.
+(`taskkill` cierra el server viejo; si tenés otro programa de Python abierto en el server, cerralo a mano en su lugar.)
+Desde ahí no hace falta tocar nada más.
+
+## App de iPhone: versión nueva
+
+La app se instala y se actualiza desde TestFlight. En TestFlight, entrá a la app y prendé
+**Actualizaciones automáticas**: se instala sola cuando hay versión nueva. Además, cuando el server tiene una
+versión más nueva de la app que la instalada, arriba de la lista aparece **Hay una versión nueva** con un botón
+que abre TestFlight (puede tardar unos minutos en aparecer ahí después del aviso).
 
 ## Velocidad esperada (sin tarjeta de video)
 
@@ -230,6 +255,9 @@ reuniones de ese usuario.
 | DELETE | `/api/reuniones/{id}` | Borrar |
 | POST | `/api/revisar` | Buscar grabaciones nuevas ya |
 | GET | `/api/estado` | Qué está haciendo el server |
+| GET | `/api/version` | Versión del server, última revisión de GitHub y última versión de la app |
+| POST | `/api/actualizar` | Buscar cambios en GitHub ya (sin esperar los 5 minutos) |
+| GET | `/api/ocupado` | Sin sesión: si está transcribiendo (lo usa el vigilante) |
 | GET | `/api/yo` | Datos del usuario y si tiene Plaud conectado |
 | POST | `/api/contrasena` | Cambiar la contraseña (`{"actual": "...", "nueva": "..."}`) |
 | POST | `/api/logout` | Cerrar la sesión |
