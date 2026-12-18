@@ -117,10 +117,14 @@ struct Reunion: Codable, Identifiable {
     let cliente: String?
     /// nil = nunca se sacaron | pendiente | listo | error
     let puntosEstado: String?
+    let fotos: [FotoReunion]?
+    /// Las voces de esta reunión que tienen huella: al nombrarlas, el server las recuerda
+    let vocesReconocibles: [String]?
 
     enum CodingKeys: String, CodingKey {
         case id, origen, titulo, estado, error, idioma, segmentos, resumen, hablantes, mapa, plantilla, instrucciones, personas
-        case puntos, capitulos, datos, etiquetas, marcas, notas, cliente
+        case puntos, capitulos, datos, etiquetas, marcas, notas, cliente, fotos
+        case vocesReconocibles = "voces_reconocibles"
         case clienteId = "cliente_id"
         case puntosEstado = "puntos_estado"
         case grabadaEn = "grabada_en"
@@ -155,6 +159,23 @@ struct EstadoServidor: Codable {
 }
 
 enum Formato {
+    /// Saca las muletillas (um, uh, eh, mm...) y las palabras repetidas seguidas ("the the").
+    /// Solo cambia lo que se muestra: la transcripción original queda igual en el server.
+    static func sinMuletillas(_ texto: String) -> String {
+        var t = texto
+        let sonidos = #"(?i),?\s*(?<![\p{L}'])(?:u+m+|u+h+|u+h+m+|e+r+m+|h+m+|m+h*m+|e+h+|a+h+|e+m+)(?![\p{L}'])[,.]?\s*"#
+        t = t.replacingOccurrences(of: sonidos, with: " ", options: .regularExpression)
+        let repetidas = #"(?i)\b(\p{L}+)(?:[\s,]+\1\b)+"#
+        t = t.replacingOccurrences(of: repetidas, with: "$1", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        t = t.trimmingCharacters(in: .whitespaces)
+        t = t.replacingOccurrences(of: #"\s+([,.?!])"#, with: "$1", options: .regularExpression)
+        if let primera = t.first, primera.isLowercase, texto.first?.isUppercase == true {
+            t = primera.uppercased() + t.dropFirst()
+        }
+        return t
+    }
+
     static func duracion(_ segundos: Int?) -> String {
         guard let s = segundos, s > 0 else { return "" }
         let h = s / 3600, m = (s % 3600) / 60

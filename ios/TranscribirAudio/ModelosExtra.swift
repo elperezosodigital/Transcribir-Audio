@@ -20,9 +20,11 @@ struct Punto: Codable, Identifiable, Hashable {
     /// Título de la reunión y nombre del cliente (solo vienen en las listas que juntan varias reuniones)
     let reunion: String?
     let cliente: String?
+    /// La frase exacta de la grabación de donde sale
+    let cita: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, tipo, texto, quien, cuando, fecha, hora, inicio, hecho, manual, reunion, cliente
+        case id, tipo, texto, quien, cuando, fecha, hora, inicio, hecho, manual, reunion, cliente, cita
         case reunionId = "reunion_id"
     }
 
@@ -67,15 +69,24 @@ struct Marca: Codable, Hashable, Identifiable {
 }
 
 struct DatosObra: Codable, Hashable {
+    let cliente: String?
     let direccion: String?
     let presupuesto: String?
+    let precioAcordado: String?
     let plazos: String?
+    let proximaVisita: String?
     let ambientes: [String]?
     let materiales: [String]?
     let medidas: [String]?
 
+    enum CodingKeys: String, CodingKey {
+        case cliente, direccion, presupuesto, plazos, ambientes, materiales, medidas
+        case precioAcordado = "precio_acordado"
+        case proximaVisita = "proxima_visita"
+    }
+
     var vacio: Bool {
-        (direccion ?? "").isEmpty && (presupuesto ?? "").isEmpty && (plazos ?? "").isEmpty
+        [cliente, direccion, presupuesto, precioAcordado, plazos, proximaVisita].allSatisfy { ($0 ?? "").isEmpty }
             && (ambientes ?? []).isEmpty && (materiales ?? []).isEmpty && (medidas ?? []).isEmpty
     }
 }
@@ -88,6 +99,7 @@ struct Cliente: Codable, Identifiable, Hashable {
     let idioma: String?
     /// Nombres y términos propios de este cliente, uno por línea
     let palabras: String?
+    let instrucciones: String?
     let reuniones: Int?
     let pendientes: Int?
 }
@@ -99,6 +111,7 @@ struct FichaCliente: Codable {
     let notas: String?
     let idioma: String?
     let palabras: String?
+    let instrucciones: String?
     let reuniones: [ResumenReunion]
     let pendientes: [Punto]
     let decisiones: [Punto]
@@ -140,4 +153,34 @@ struct ResultadoBusqueda: Codable, Identifiable, Hashable {
         case enTitulo = "en_titulo"
         case enResumen = "en_resumen"
     }
+}
+
+/// Una foto de la obra, con el minuto de la grabación en que se sacó.
+struct FotoReunion: Codable, Hashable, Identifiable {
+    let id: Int
+    let seg: Double?
+    let nota: String?
+}
+
+/// De qué reunión (y de qué minuto) sale una respuesta sobre todas las grabaciones.
+struct Fuente: Codable, Hashable {
+    let id: Int
+    let titulo: String
+    let inicio: Double?
+}
+
+struct PreguntaGeneral: Codable, Identifiable {
+    let id: Int
+    let pregunta: String
+    let respuesta: String?
+    let fuentes: [Fuente]
+    let estado: String
+    var pendiente: Bool { estado == "pendiente" || estado == "pensando" }
+}
+
+/// Una persona cuya voz el server ya reconoce sola.
+struct VozConocida: Codable, Identifiable, Hashable {
+    let nombre: String
+    let muestras: Int
+    var id: String { nombre }
 }

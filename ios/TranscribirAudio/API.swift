@@ -109,7 +109,8 @@ struct API {
     }
 
     /// marcas y notas: los momentos marcados y lo que escribiste mientras grababas.
-    func subir(archivo: URL, titulo: String?, marcas: [Marca] = [], notas: String = "") async throws {
+    @discardableResult
+    func subir(archivo: URL, titulo: String?, marcas: [Marca] = [], notas: String = "") async throws -> Int {
         let limite = "Limite-\(UUID().uuidString)"
         var p = pedido("api/reuniones", metodo: "POST")
         p.timeoutInterval = 600
@@ -137,6 +138,8 @@ struct API {
         guard (200 ..< 300).contains(codigo) else {
             throw ErrorAPI.servidor(codigo, String(data: datos, encoding: .utf8) ?? "")
         }
+        struct Creada: Decodable { let id: Int }
+        return (try? JSONDecoder().decode(Creada.self, from: datos))?.id ?? 0
     }
 
     func renombrar(_ id: Int, titulo: String) async throws {

@@ -98,12 +98,81 @@ extension API {
         _ = try await enviar(try conJSON("api/clientes", metodo: "POST", ["nombre": nombre]))
     }
 
-    func guardarCliente(_ id: Int, nombre: String, notas: String, idioma: String, palabras: String) async throws {
+    func guardarCliente(_ id: Int, nombre: String, notas: String, idioma: String, palabras: String,
+                        instrucciones: String) async throws {
         _ = try await enviar(try conJSON("api/clientes/\(id)", metodo: "PATCH",
-                                         ["nombre": nombre, "notas": notas, "idioma": idioma, "palabras": palabras]))
+                                         ["nombre": nombre, "notas": notas, "idioma": idioma, "palabras": palabras,
+                                          "instrucciones": instrucciones]))
     }
 
     func borrarCliente(_ id: Int) async throws {
         _ = try await enviar(pedido("api/clientes/\(id)", metodo: "DELETE"))
+    }
+
+    // MARK: Fotos
+
+    /// Sube una foto (JPEG) a una reunión. seg: minuto de la grabación en que se sacó, si se sabe.
+    func subirFoto(_ id: Int, jpeg: Data, seg: Double?, nota: String = "") async throws {
+        let limite = "Limite-\(UUID().uuidString)"
+        var p = pedido("api/reuniones/\(id)/fotos", metodo: "POST")
+        p.timeoutInterval = 120
+        p.setValue("multipart/form-data; boundary=\(limite)", forHTTPHeaderField: "Content-Type")
+        var cuerpo = Data()
+        func agregar(_ s: String) { cuerpo.append(Data(s.utf8)) }
+        if let seg { agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"seg\"\r\n\r\n\(seg)\r\n") }
+        if !nota.isEmpty { agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"nota\"\r\n\r\n\(nota)\r\n") }
+        agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"foto.jpg\"\r\n")
+        agregar("Content-Type: image/jpeg\r\n\r\n")
+        cuerpo.append(jpeg)
+        agregar("\r\n--\(limite)--\r\n")
+        p.httpBody = cuerpo
+        _ = try await enviar(p)
+    }
+
+    func foto(_ id: Int) async throws -> Data {
+        try await enviar(pedido("api/fotos/\(id)"))
+    }
+
+    func borrarFoto(_ id: Int) async throws {
+        _ = try await enviar(pedido("api/fotos/\(id)", metodo: "DELETE"))
+    }
+
+    // MARK: Preguntas sobre todas las grabaciones
+
+    func preguntasGenerales() async throws -> [PreguntaGeneral] {
+        try await json(pedido("api/preguntas"))
+    }
+
+    func preguntarEnTodo(_ pregunta: String) async throws {
+        _ = try await enviar(try conJSON("api/preguntas", metodo: "POST", ["pregunta": pregunta]))
+    }
+
+    func borrarPreguntasGenerales() async throws {
+        _ = try await enviar(pedido("api/preguntas", metodo: "DELETE"))
+    }
+
+    // MARK: Voces conocidas
+
+    func voces() async throws -> [VozConocida] {
+        try await json(pedido("api/voces"))
+    }
+
+    func olvidarVoz(_ nombre: String) async throws {
+        // appending(path:) ya codifica los espacios y las tildes
+        _ = try await enviar(pedido("api/voces/\(nombre)", metodo: "DELETE"))
+    }
+
+    // MARK: Audios
+
+    /// Borra el audio de la reunión en el server; el texto, el resumen y los puntos quedan.
+    func borrarAudio(_ id: Int) async throws {
+        _ = try await enviar(pedido("api/reuniones/\(id)/audio", metodo: "DELETE"))
+    }
+
+    /// Une varias grabaciones en una nueva, en el orden dado. Devuelve el id de la nueva.
+    func unir(_ ids: [Int], titulo: String) async throws -> Int {
+        struct Creada: Decodable { let id: Int }
+        let r: Creada = try await json(try conJSON("api/reuniones/unir", metodo: "POST", ["ids": ids, "titulo": titulo]))
+        return r.id
     }
 }

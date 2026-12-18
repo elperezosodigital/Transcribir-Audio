@@ -35,6 +35,15 @@ celular (subida desde la app o carpeta sincronizada)
 - **Busca en todas las grabaciones** y te dice en qué reunión y en qué minuto se dijo.
 - Pone título y etiquetas solas a las grabaciones que llegan con la fecha como nombre.
 - Arma un borrador de mensaje de seguimiento para el cliente, en inglés o en español.
+- **Fotos** de la obra (pizarrón, etiquetas, medidas) guardadas con la reunión y con su minuto.
+- Cada tarea, decisión y pregunta muestra la **frase exacta** de donde sale, para verificarla.
+- **Recuerda las voces**: le ponés nombre a una voz una vez y en las próximas grabaciones la reconoce sola.
+- **Preguntas sobre todas las grabaciones** juntas, con la reunión y el minuto de donde sale cada respuesta.
+- Limpia el audio antes de transcribir, puede borrar los audios viejos dejando el texto y **une grabaciones**
+  que quedaron partidas.
+- En el iPhone: graba con la **pantalla bloqueada**, se abre desde **Siri, Atajos o el botón de acción**
+  ("Grabar reunión"), recibe audios de **WhatsApp** con Compartir, guarda lo grabado **sin conexión** y lo
+  manda después, salta silencios, muestra el texto **sin muletillas** y tiene **estadísticas** de quién habló cuánto.
 - Sirve todo por una API con clave para la app de iPhone, que además puede subir notas de voz.
 - Si se apaga a mitad de algo, al volver retoma lo pendiente.
 
@@ -157,6 +166,15 @@ Después reiniciá el server (o la PC). La base de datos se actualiza sola.
 - **Títulos**: solo se cambian solos los que son una fecha o un nombre genérico ("Recording 12",
   "grabacion-123"). Un título que escribiste vos no se toca.
 
+- **Voces**: la primera vez, abrí una reunión, tocá **Nombres de las personas** y poné tu nombre en tu
+  voz. Desde ahí el server te reconoce solo. En **Cuenta > Voces conocidas** ves y borrás las que recuerda.
+  Si pone nombres equivocados, subí `UMBRAL_VOZ` (por ejemplo a 0.7). Las reuniones transcritas antes de
+  esta versión no tienen huella de voz: tocá **Volver a transcribir** en alguna para empezar.
+- **Audios viejos**: con `DIAS_GUARDAR_AUDIO=90` en el `.env`, el server borra una vez por día el audio
+  de las reuniones de más de 90 días y deja el texto, el resumen y los puntos. Solo borra lo que está en
+  `datos\audios` (lo que tiraste en tu carpeta del celular no se toca).
+- **Botón de acción**: en el iPhone, Ajustes > Botón de acción > Atajo > Transcribir > Grabar reunión.
+
 Pruebas del server (no necesitan Ollama ni Whisper): `pip install pytest` y `python -m pytest pruebas`.
 
 ## Quién habla
@@ -203,6 +221,12 @@ reuniones de ese usuario.
 | GET / POST | `/api/clientes` | Lista de clientes / crear uno |
 | GET / PATCH / DELETE | `/api/clientes/{id}` | Ficha del cliente (reuniones, pendientes, acuerdos) / editar / borrar |
 | PATCH | `/api/reuniones/{id}` | También `marcas`, `notas`, `cliente_id` (0 = sin cliente) y `etiquetas` |
+| POST | `/api/reuniones/{id}/fotos` | Subir una foto (multipart: `archivo`, `seg` y `nota` opcionales) |
+| GET / DELETE | `/api/fotos/{id}` | Ver / borrar una foto |
+| GET / DELETE | `/api/voces`, `/api/voces/{nombre}` | Voces que reconoce solo / olvidar una |
+| GET / POST / DELETE | `/api/preguntas` | Preguntas sobre todas las grabaciones (`{"pregunta": "..."}`) |
+| DELETE | `/api/reuniones/{id}/audio` | Borrar solo el audio (queda el texto) |
+| POST | `/api/reuniones/unir` | Unir grabaciones en una nueva (`{"ids": [3, 4], "titulo": "..."}`) |
 | DELETE | `/api/reuniones/{id}` | Borrar |
 | POST | `/api/revisar` | Buscar grabaciones nuevas ya |
 | GET | `/api/estado` | Qué está haciendo el server |

@@ -193,8 +193,9 @@ struct CuentaView: View {
 
             Section {
                 NavigationLink { VocabularioView() } label: { Label("Vocabulario y correcciones", systemImage: "textformat.abc") }
+                NavigationLink { VocesView() } label: { Label("Voces conocidas", systemImage: "person.wave.2") }
             } footer: {
-                Text("Nombres, marcas y materiales que el server tiene que escribir bien.")
+                Text("Nombres, marcas y materiales que el server tiene que escribir bien, y las voces que ya reconoce solo.")
             }
 
             Section {

@@ -107,6 +107,8 @@ struct PuntosView: View {
                 }
             }
 
+            FotosSeccion(reunion: reunion, tiempoActual: tiempoActual, irA: irA, alCambiar: alCambiar)
+
             if let capitulos = reunion.capitulos, !capitulos.isEmpty {
                 Section("Capítulos") {
                     ForEach(capitulos) { c in
@@ -123,9 +125,12 @@ struct PuntosView: View {
 
             if let d = reunion.datos, !d.vacio {
                 Section("Datos de la obra") {
+                    dato("Cliente", d.cliente)
                     dato("Dirección", d.direccion)
                     dato("Presupuesto", d.presupuesto)
+                    dato("Precio acordado", d.precioAcordado)
                     dato("Plazos", d.plazos)
+                    dato("Próxima visita", d.proximaVisita)
                     dato("Ambientes", d.ambientes?.joined(separator: ", "))
                     dato("Materiales", d.materiales?.joined(separator: "\n"))
                     dato("Medidas", d.medidas?.joined(separator: "\n"))
@@ -192,6 +197,7 @@ struct PuntosView: View {
                     if !detalle.isEmpty {
                         Text(detalle).font(.caption).foregroundStyle(p.vencida ? Color.red : Color.secondary)
                     }
+                    cita(p)
                 }
             }
             .buttonStyle(.plain)
@@ -209,12 +215,25 @@ struct PuntosView: View {
             Section(titulo) {
                 ForEach(de(tipo)) { p in
                     Button { tocar(p) } label: {
-                        Label { Text(p.texto).foregroundStyle(.primary) } icon: { Image(systemName: icono) }
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(p.texto).foregroundStyle(.primary)
+                                cita(p)
+                            }
+                        } icon: { Image(systemName: icono) }
                     }
                     .buttonStyle(.plain)
                 }
                 .onDelete { indices in borrar(de(tipo), indices) }
             }
+        }
+    }
+
+    /// La frase exacta de la grabación de donde sale el punto, para verificar que la IA no inventó.
+    @ViewBuilder
+    private func cita(_ p: Punto) -> some View {
+        if let cita = p.cita, !cita.isEmpty {
+            Text("“\(cita)”").font(.caption).italic().foregroundStyle(.secondary).lineLimit(3)
         }
     }
 

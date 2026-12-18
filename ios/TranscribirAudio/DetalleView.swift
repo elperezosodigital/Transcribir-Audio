@@ -27,6 +27,9 @@ struct DetalleView: View {
     @State private var corrigiendo = false
     @State private var palabraMal = ""
     @State private var palabraBien = ""
+    @State private var sinMuletillas = false
+    @State private var mostrarEstadisticas = false
+    @State private var confirmarBorrarAudio = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -96,6 +99,12 @@ struct DetalleView: View {
                         Label("Corregir una palabra", systemImage: "character.cursor.ibeam")
                     }
                     menuCliente
+                    Button { mostrarEstadisticas = true } label: { Label("Estadísticas", systemImage: "chart.bar") }
+                    if reunion?.tieneAudio == true {
+                        Button(role: .destructive) { confirmarBorrarAudio = true } label: {
+                            Label("Borrar el audio (queda el texto)", systemImage: "waveform.slash")
+                        }
+                    }
                     Button { Task { await reprocesar() } } label: { Label("Volver a transcribir", systemImage: "arrow.clockwise") }
                 } label: {
                     if exportando { ProgressView() } else { Image(systemName: "ellipsis.circle") }
@@ -126,6 +135,15 @@ struct DetalleView: View {
             Button("Cancelar", role: .cancel) {}
         } message: {
             Text("Cambia la palabra en la transcripción, el resumen, el mapa y los puntos.")
+        }
+        .sheet(isPresented: $mostrarEstadisticas) {
+            if let reunion { EstadisticasView(reunion: reunion) }
+        }
+        .confirmationDialog("¿Borrar el audio de esta reunión?", isPresented: $confirmarBorrarAudio, titleVisibility: .visible) {
+            Button("Borrar el audio", role: .destructive) { Task { await borrarAudio() } }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("La transcripción, el resumen y los puntos quedan. Ya no se va a poder escuchar ni volver a transcribir.")
         }
         .task(id: recarga) { await cargarHastaTerminar() }
         .onDisappear { reproductor.detener() }
@@ -202,13 +220,18 @@ struct DetalleView: View {
                         Text(Formato.marca(s.inicio))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(reproductor.segmentoActual(en: r.segmentos)?.inicio == s.inicio ? Color.accentColor : .secondary)
-                        Text(s.texto).foregroundStyle(.primary)
+                        Text(sinMuletillas ? Formato.sinMuletillas(s.texto) : s.texto).foregroundStyle(.primary)
                     }
                 }
             }
             .buttonStyle(.plain)
         }
         .listStyle(.plain)
+        .safeAreaInset(edge: .top) {
+            Toggle(isOn: $sinMuletillas) { Label("Sin muletillas", systemImage: "text.badge.minus").font(.footnote) }
+                .padding(.horizontal)
+                .padding(.vertical, 4)
+        }
         .searchable(text: $buscarEnTexto, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Buscar en la transcripción")
     }
 
@@ -301,6 +324,10 @@ struct DetalleView: View {
             Button { reproductor.cambiarVelocidad() } label: {
                 Text(reproductor.textoVelocidad).font(.caption.monospacedDigit().bold())
             }
+            Button { reproductor.saltarSilencios.toggle() } label: {
+                Image(systemName: reproductor.saltarSilencios ? "forward.end.circle.fill" : "forward.end.circle")
+            }
+            .accessibilityLabel("Saltar silencios")
         }
         .padding()
         .background(.bar)
@@ -319,6 +346,7 @@ struct DetalleView: View {
         do {
             let api = try API(ajustes: ajustes)
             reunion = try await api.reunion(id)
+            reproductor.tramos = reunion?.segmentos.map { ($0.inicio, $0.fin) } ?? []
             textoCompleto = try await api.textoCompleto(id)
             error = nil
             if let lista = try? await api.clientes() { clientes = lista }
@@ -357,6 +385,14 @@ struct DetalleView: View {
                 id, buscar: mal, por: palabraBien.trimmingCharacters(in: .whitespaces), recordar: recordar)
             await cargar()
             error = cambios == 0 ? "No encontré \"\(mal)\" en esta reunión." : nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func borrarAudio() async {
+        do {
+            try await API(ajustes: ajustes).borrarAudio(id)
+            reproductor.detener()
+            await cargar()
         } catch { self.error = error.localizedDescription }
     }
 

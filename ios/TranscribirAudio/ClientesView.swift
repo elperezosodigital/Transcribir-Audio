@@ -82,6 +82,9 @@ struct FichaClienteView: View {
                 if let notas = f.notas, !notas.isEmpty {
                     Section("Notas") { Text(notas) }
                 }
+                if let instrucciones = f.instrucciones, !instrucciones.isEmpty {
+                    Section("Instrucciones para el resumen") { Text(instrucciones).foregroundStyle(.secondary) }
+                }
                 if !f.pendientes.isEmpty {
                     Section("Pendiente") {
                         ForEach(f.pendientes) { p in
@@ -194,6 +197,7 @@ struct EditarClienteView: View {
     @State private var notas = ""
     @State private var idioma = ""
     @State private var palabras = ""
+    @State private var instrucciones = ""
     @State private var error: String?
 
     var body: some View {
@@ -217,6 +221,14 @@ struct EditarClienteView: View {
                 } footer: {
                     Text("Nombres de personas, calles, marcas y materiales que se nombran con este cliente, para que el server los escriba bien.")
                 }
+                Section {
+                    TextField("Ej.: anotá siempre el color y la marca de cada material", text: $instrucciones, axis: .vertical)
+                        .lineLimit(2 ... 6)
+                } header: {
+                    Text("Instrucciones para el resumen")
+                } footer: {
+                    Text("Lo que la IA tiene que tener en cuenta en los resúmenes de las reuniones con este cliente.")
+                }
                 Section("Notas") {
                     TextField("Dirección, teléfono, lo que quieras recordar", text: $notas, axis: .vertical).lineLimit(3 ... 10)
                 }
@@ -236,13 +248,15 @@ struct EditarClienteView: View {
                 notas = ficha.notas ?? ""
                 idioma = ficha.idioma ?? ""
                 palabras = ficha.palabras ?? ""
+                instrucciones = ficha.instrucciones ?? ""
             }
         }
     }
 
     private func guardar() async {
         do {
-            try await API(ajustes: ajustes).guardarCliente(ficha.id, nombre: nombre, notas: notas, idioma: idioma, palabras: palabras)
+            try await API(ajustes: ajustes).guardarCliente(ficha.id, nombre: nombre, notas: notas, idioma: idioma, palabras: palabras,
+                                                           instrucciones: instrucciones)
             cerrar()
         } catch { self.error = error.localizedDescription }
     }

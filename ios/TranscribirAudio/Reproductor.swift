@@ -16,6 +16,20 @@ final class Reproductor {
         velocidad == 1 ? "1x" : String(format: "%gx", velocidad)
     }
 
+    /// Saltar los silencios: cuando no habla nadie por más de 2 segundos, pasa a la frase siguiente.
+    var saltarSilencios = false
+    /// Tramos con voz (inicio y fin de cada frase de la transcripción)
+    var tramos: [(inicio: Double, fin: Double)] = []
+
+    private func saltarSilencioSiHace() {
+        guard saltarSilencios, let j = jugador, j.isPlaying, !tramos.isEmpty else { return }
+        let t = j.currentTime
+        if tramos.contains(where: { $0.inicio - 0.3 <= t && t <= $0.fin + 0.3 }) { return }
+        if let siguiente = tramos.first(where: { $0.inicio > t }), siguiente.inicio - t > 2 {
+            j.currentTime = siguiente.inicio - 0.3
+        }
+    }
+
     func cambiarVelocidad() {
         let opciones: [Float] = [1, 1.25, 1.5, 2, 0.75]
         let actual = opciones.firstIndex(of: velocidad) ?? 0
@@ -40,6 +54,7 @@ final class Reproductor {
         reloj?.invalidate()
         reloj = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self, let j = self.jugador else { return }
+            self.saltarSilencioSiHace()
             self.tiempo = j.currentTime
             if !j.isPlaying { self.reproduciendo = false }
         }
