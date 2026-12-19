@@ -54,9 +54,13 @@ def texto(d: dict, incluir: set[str]) -> str:
     return md.replace("**", "")
 
 
+# Caracteres de control (y mitades sueltas de emoji) que Word y PDF no aceptan y hacían fallar la exportación
+_INVALIDOS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+
+
 def _lineas(md: str):
     """Parte el Markdown simple que genera el server en (tipo, nivel, texto)."""
-    for linea in md.splitlines():
+    for linea in _INVALIDOS.sub("", md).split("\n"):
         crudo = linea.rstrip()
         if not crudo.strip():
             continue

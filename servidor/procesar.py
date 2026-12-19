@@ -66,8 +66,8 @@ def buscar_en_carpeta(u: dict) -> None:
 
 def _borrada(id_: int) -> bool:
     """Si la borraron desde la app mientras se procesaba, no hay que revivirla."""
-    datos = db.obtener(id_)
-    return not datos or datos["estado"] == "borrada"
+    d = db.dueno(id_)
+    return not d or d[1] == "borrada"
 
 
 def solo_resumen(fila) -> bool:
@@ -136,6 +136,8 @@ def procesar(fila) -> None:
             return
 
         audio = fila["archivo_audio"]
+        if audio and fila["origen"] == "plaud" and not Path(audio).exists():
+            audio = None  # el audio de Plaud ya no está en el disco: se vuelve a bajar
         if not audio:
             db.actualizar(id_, estado="descargando")
             usuario = next((u["usuario"] for u in db.usuarios() if u["id"] == fila["usuario_id"]), None)
@@ -197,32 +199,39 @@ def ciclo_preguntas() -> None:
         if p["estado"] == "pensando":
             db.actualizar_pregunta_general(p["id"], estado="pendiente")
     while True:
-        for p in db.preguntas_pendientes():
-            d = db.obtener(p["reunion_id"])
-            if not d or d["estado"] == "borrada":
-                continue
-            db.actualizar_pregunta(p["id"], estado="pensando")
-            try:
-                if not resumen.disponible():
-                    raise RuntimeError(f"Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
-                anteriores = [q for q in db.preguntas(d["id"]) if q["estado"] == "listo" and q["id"] < p["id"]]
-                respuesta = resumen.responder(d, anteriores, p["pregunta"])
-                db.actualizar_pregunta(p["id"], respuesta=respuesta, estado="listo")
-            except Exception as e:
-                log.exception("No se pudo responder la pregunta %s", p["id"])
-                db.actualizar_pregunta(p["id"], respuesta=f"No se pudo responder: {e}"[:1000], estado="error")
-        for p in db.preguntas_generales_pendientes():
-            db.actualizar_pregunta_general(p["id"], estado="pensando")
-            try:
-                if not resumen.disponible():
-                    raise RuntimeError(f"Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
-                respuesta, fuentes = preguntar_todo.responder(p["usuario_id"], p["pregunta"])
-                db.actualizar_pregunta_general(p["id"], respuesta=respuesta, fuentes=fuentes, estado="listo")
-            except Exception as e:
-                log.exception("No se pudo responder la pregunta general %s", p["id"])
-                db.actualizar_pregunta_general(p["id"], respuesta=f"No se pudo responder: {e}"[:1000], estado="error")
+        try:
+            responder_pendientes()
+        except Exception:  # pase lo que pase, este hilo no se puede morir: sin él nadie responde preguntas
+            log.exception("Falló una vuelta de preguntas; sigo en la próxima")
         _hay_preguntas.wait(60)
         _hay_preguntas.clear()
+
+
+def responder_pendientes() -> None:
+    for p in db.preguntas_pendientes():
+        d = db.obtener(p["reunion_id"])
+        if not d or d["estado"] == "borrada":
+            continue
+        db.actualizar_pregunta(p["id"], estado="pensando")
+        try:
+            if not resumen.disponible():
+                raise RuntimeError(f"Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
+            anteriores = [q for q in db.preguntas(d["id"]) if q["estado"] == "listo" and q["id"] < p["id"]]
+            respuesta = resumen.responder(d, anteriores, p["pregunta"])
+            db.actualizar_pregunta(p["id"], respuesta=respuesta, estado="listo")
+        except Exception as e:
+            log.exception("No se pudo responder la pregunta %s", p["id"])
+            db.actualizar_pregunta(p["id"], respuesta=f"No se pudo responder: {e}"[:1000], estado="error")
+    for p in db.preguntas_generales_pendientes():
+        db.actualizar_pregunta_general(p["id"], estado="pensando")
+        try:
+            if not resumen.disponible():
+                raise RuntimeError(f"Ollama o el modelo {config.MODELO_RESUMEN} no está disponible")
+            respuesta, fuentes = preguntar_todo.responder(p["usuario_id"], p["pregunta"])
+            db.actualizar_pregunta_general(p["id"], respuesta=respuesta, fuentes=fuentes, estado="listo")
+        except Exception as e:
+            log.exception("No se pudo responder la pregunta general %s", p["id"])
+            db.actualizar_pregunta_general(p["id"], respuesta=f"No se pudo responder: {e}"[:1000], estado="error")
 
 
 _limpieza = {"ultima": 0.0}
@@ -231,15 +240,21 @@ _limpieza = {"ultima": 0.0}
 def borrar_audio(id_: int, ruta: str | None) -> bool:
     """Borra el audio de una reunión y se queda con el texto. Solo toca archivos de datos/audios:
     lo que tiraste en tu carpeta del celular no se borra. Devuelve si lo borró."""
+    copia_para_iphone(id_).unlink(missing_ok=True)
     if not ruta:
         return False
     archivo = Path(ruta)
     if not archivo.resolve().is_relative_to(config.AUDIOS.resolve()):
         return False
     archivo.unlink(missing_ok=True)
-    archivo.with_name(archivo.name + ".m4a").unlink(missing_ok=True)  # la copia para el iPhone
+    archivo.with_name(archivo.name + ".m4a").unlink(missing_ok=True)  # la copia para el iPhone (versiones anteriores)
     db.actualizar(id_, archivo_audio=None)
     return True
+
+
+def copia_para_iphone(id_: int) -> Path:
+    """Dónde se guarda el audio de una reunión convertido a M4A para que el iPhone lo pueda reproducir."""
+    return config.AUDIOS / f"iphone_{id_}.m4a"
 
 
 def borrar_audios_viejos(dias: int) -> int:
@@ -260,31 +275,43 @@ def ciclo() -> None:
         if fila["estado"] != "pendiente" and not solo_resumen(fila):
             db.actualizar(fila["id"], estado="pendiente")
     while True:
-        errores = []
-        for u in db.usuarios():
-            try:
-                if config.PLAUD_ACTIVO:
-                    buscar_en_plaud(u)
-                buscar_en_carpeta(u)
-            except Exception as e:
-                log.warning("No pude revisar audios nuevos de %s: %s", u["usuario"], e)
-                errores.append(f"{u['usuario']}: {e}")
-        estado["ultimo_error"] = "; ".join(errores) or None
-        estado["ultima_revision"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        cola = db.pendientes()
-        if cola:
-            log.info("%s grabación(es) para procesar", len(cola))
-        for fila in cola:
-            procesar(fila)
-        for id_ in db.pendientes_de_puntos():  # pedidos de "volver a sacar los puntos clave"
-            if resumen.disponible():
-                estado["trabajando_en"] = "Puntos clave"
-                extraer.procesar(id_)
-                estado["trabajando_en"] = None
-            else:
-                db.actualizar(id_, puntos_estado="error")
-        if config.DIAS_GUARDAR_AUDIO > 0 and time.time() - _limpieza["ultima"] > 24 * 3600:
-            _limpieza["ultima"] = time.time()
-            borrar_audios_viejos(config.DIAS_GUARDAR_AUDIO)
+        try:
+            una_vuelta()
+        except Exception as e:  # pase lo que pase, este hilo no se puede morir: sin él no se transcribe nada más
+            log.exception("Falló una vuelta del ciclo de trabajo; sigo en la próxima")
+            estado["ultimo_error"] = f"Falló una revisión: {e}"[:300]
+            estado["trabajando_en"] = None
         _despertar.wait(config.MINUTOS_ENTRE_REVISIONES * 60)
         _despertar.clear()
+
+
+def una_vuelta() -> None:
+    """Una revisión completa: busca audios nuevos, procesa la cola y limpia lo viejo."""
+    errores = []
+    for u in db.usuarios():
+        try:
+            if config.PLAUD_ACTIVO:
+                buscar_en_plaud(u)
+            buscar_en_carpeta(u)
+        except Exception as e:
+            log.warning("No pude revisar audios nuevos de %s: %s", u["usuario"], e)
+            errores.append(f"{u['usuario']}: {e}")
+    estado["ultimo_error"] = "; ".join(errores) or None
+    estado["ultima_revision"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    cola = db.pendientes()
+    if cola:
+        log.info("%s grabación(es) para procesar", len(cola))
+    for fila in cola:
+        procesar(fila)
+    for id_ in db.pendientes_de_puntos():  # pedidos de "volver a sacar los puntos clave"
+        if resumen.disponible():
+            estado["trabajando_en"] = "Puntos clave"
+            try:
+                extraer.procesar(id_)
+            finally:
+                estado["trabajando_en"] = None
+        else:
+            db.actualizar(id_, puntos_estado="error")
+    if config.DIAS_GUARDAR_AUDIO > 0 and time.time() - _limpieza["ultima"] > 24 * 3600:
+        _limpieza["ultima"] = time.time()
+        borrar_audios_viejos(config.DIAS_GUARDAR_AUDIO)

@@ -63,8 +63,9 @@ def turnos(audio: np.ndarray, personas: int | None = None) -> list[tuple[float, 
         cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
             segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
                 pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=str(segmentacion)),
+                num_threads=config.HILOS,  # sin esto usa un solo núcleo y tarda varias veces más
             ),
-            embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding)),
+            embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding), num_threads=config.HILOS),
             clustering=sherpa_onnx.FastClusteringConfig(
                 num_clusters=personas or -1, threshold=config.UMBRAL_HABLANTES,
             ),
@@ -118,7 +119,8 @@ def huellas(audio: np.ndarray, turnos_: list[tuple[float, float, int]]) -> dict[
     import sherpa_onnx
 
     _, embedding = _modelos()
-    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding)))
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding), num_threads=config.HILOS))
     por_hablante: dict[int, list[np.ndarray]] = {}
     segundos: dict[int, float] = {}
     for inicio, fin, quien in turnos_:

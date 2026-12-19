@@ -218,6 +218,11 @@ que abre TestFlight (puede tardar unos minutos en aparecer ahí después del avi
 
 Pruebas del server (no necesitan Ollama ni Whisper): `pip install pytest` y `python -m pytest pruebas`.
 
+- `pruebas/test_romper.py`: 31 maneras de romper el server (subidas raras, números imposibles, pedidos a la vez,
+  contraseñas a lo loco, otro usuario metiéndose). Cada una dice qué tiene que pasar.
+- `python pruebas/rendimiento.py`: arma una base de mentira con 300 reuniones largas y mide cuánto tarda cada
+  pedido de la app, uno por uno y con 16 teléfonos a la vez. No toca la base real.
+
 ## Quién habla
 
 La separación de voces es automática (sherpa-onnx, corre en el procesador, sin cuentas ni pagos). La

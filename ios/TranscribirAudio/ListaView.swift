@@ -18,6 +18,7 @@ struct ListaView: View {
     @State private var grabarYa = false
     @State private var mostrarUnir = false
     @State private var versionServer: VersionServidor?
+    @State private var versionRevisada = Date.distantPast
     private let navegacion = Navegacion.shared
     private let cola = ColaSubidas.shared
 
@@ -115,7 +116,8 @@ struct ListaView: View {
             .task(id: buscar) {
                 try? await Task.sleep(for: .milliseconds(300))
                 if Task.isCancelled { return }
-                await cargar()
+                // Mientras se busca se muestran los resultados, no la lista: no hace falta pedirla en cada letra
+                if buscar.trimmingCharacters(in: .whitespaces).isEmpty { await cargar() }
                 await buscarEnTodo()
             }
             .task(id: hayTrabajo) {
@@ -166,9 +168,14 @@ struct ListaView: View {
             let api = try API(ajustes: ajustes)
             await cola.mandar(con: api)  // lo que quedó sin enviar por falta de conexión
             if revisarPlaud { try? await api.revisarAhora() }
-            reuniones = try await api.reuniones(buscar: buscar)
+            let nuevas = try await api.reuniones()
+            if nuevas != reuniones { reuniones = nuevas }  // si nada cambió, la lista no se redibuja
             error = nil
-            versionServer = try? await api.version()
+            // la versión del server cambia pocas veces: se pregunta cada media hora, no en cada refresco
+            if Date().timeIntervalSince(versionRevisada) > 1800, let v = try? await api.version() {
+                versionServer = v
+                versionRevisada = Date()
+            }
         } catch ErrorAPI.sesionVencida {
             reuniones = []
             ajustes.olvidarSesion()

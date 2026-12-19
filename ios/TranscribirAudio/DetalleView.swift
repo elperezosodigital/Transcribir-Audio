@@ -30,6 +30,9 @@ struct DetalleView: View {
     @State private var sinMuletillas = false
     @State private var mostrarEstadisticas = false
     @State private var confirmarBorrarAudio = false
+    /// Lo último que mandó el server de esta reunión: si llega igual, no se vuelve a armar la pantalla
+    @State private var ultimosDatos: Data?
+    @State private var clientesCargados = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -65,7 +68,9 @@ struct DetalleView: View {
                 default:
                     PreguntasView(id: id) { segundos in Task { await reproducir(desde: segundos) } }
                 }
-                if reunion.tieneAudio { barraAudio }
+                if reunion.tieneAudio {
+                    BarraAudio(reproductor: reproductor, bajando: bajandoAudio) { Task { await reproducir(desde: 0) } }
+                }
             } else if let error {
                 ContentUnavailableView("No se pudo cargar", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
@@ -192,7 +197,7 @@ struct DetalleView: View {
                 .padding(.horizontal)
             }
             if let md = r.resumen, !md.isEmpty {
-                MarkdownView(texto: md).padding()
+                MarkdownView(texto: md).equatable().padding()
             } else {
                 Text(r.estado.enProceso ? "El resumen aparece cuando el server termine." : "Esta reunión no tiene resumen.")
                     .foregroundStyle(.secondary).padding()
@@ -204,7 +209,9 @@ struct DetalleView: View {
     private func transcripcion(_ r: Reunion) -> some View {
         let segmentos = buscarEnTexto.isEmpty ? r.segmentos
             : r.segmentos.filter { $0.texto.localizedCaseInsensitiveContains(buscarEnTexto) }
-        List(Array(segmentos.enumerated()), id: \.element.id) { i, s in
+        // se calcula una vez por dibujo (antes se recorría toda la transcripción por cada renglón)
+        let sonando = reproductor.inicioSonando
+        List(Array(segmentos.enumerated()), id: \.offset) { i, s in
             Button {
                 Task { await reproducir(desde: s.inicio) }
             } label: {
@@ -219,7 +226,7 @@ struct DetalleView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(Formato.marca(s.inicio))
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(reproductor.segmentoActual(en: r.segmentos)?.inicio == s.inicio ? Color.accentColor : .secondary)
+                            .foregroundStyle(sonando == s.inicio ? Color.accentColor : .secondary)
                         Text(sinMuletillas ? Formato.sinMuletillas(s.texto) : s.texto).foregroundStyle(.primary)
                     }
                 }
@@ -306,33 +313,6 @@ struct DetalleView: View {
         }
     }
 
-    private var barraAudio: some View {
-        HStack(spacing: 14) {
-            Button {
-                if reproductor.listo { reproductor.alternar() } else { Task { await reproducir(desde: 0) } }
-            } label: {
-                if bajandoAudio { ProgressView() } else {
-                    Image(systemName: reproductor.reproduciendo ? "pause.fill" : "play.fill").font(.title2)
-                }
-            }
-            Button { reproductor.saltar(-15) } label: { Image(systemName: "gobackward.15") }.disabled(!reproductor.listo)
-            Button { reproductor.saltar(15) } label: { Image(systemName: "goforward.15") }.disabled(!reproductor.listo)
-            Text(Formato.marca(reproductor.tiempo)).font(.caption.monospacedDigit())
-            Slider(value: Binding(get: { reproductor.tiempo }, set: { reproductor.ir(a: $0) }),
-                   in: 0 ... max(reproductor.duracion, 1))
-                .disabled(!reproductor.listo)
-            Button { reproductor.cambiarVelocidad() } label: {
-                Text(reproductor.textoVelocidad).font(.caption.monospacedDigit().bold())
-            }
-            Button { reproductor.saltarSilencios.toggle() } label: {
-                Image(systemName: reproductor.saltarSilencios ? "forward.end.circle.fill" : "forward.end.circle")
-            }
-            .accessibilityLabel("Saltar silencios")
-        }
-        .padding()
-        .background(.bar)
-    }
-
     private func cargarHastaTerminar() async {
         repeat {
             await cargar()
@@ -345,11 +325,25 @@ struct DetalleView: View {
     private func cargar() async {
         do {
             let api = try API(ajustes: ajustes)
-            reunion = try await api.reunion(id)
-            reproductor.tramos = reunion?.segmentos.map { ($0.inicio, $0.fin) } ?? []
-            textoCompleto = try await api.textoCompleto(id)
+            // los dos pedidos salen a la vez; si el server dice que nada cambió, no se baja ni se rearma nada
+            async let datosNuevos = api.datosReunion(id)
+            async let textoNuevo = api.textoCompleto(id)
+            let datos = try await datosNuevos
+            if datos != ultimosDatos || reunion == nil {
+                let nueva = try await Task.detached(priority: .userInitiated) {
+                    try JSONDecoder().decode(Reunion.self, from: datos)  // fuera del hilo de la pantalla
+                }.value
+                reunion = nueva
+                ultimosDatos = datos
+                reproductor.tramos = nueva.segmentos.map { ($0.inicio, $0.fin) }
+            }
+            let texto = try await textoNuevo
+            if texto != textoCompleto { textoCompleto = texto }
             error = nil
-            if let lista = try? await api.clientes() { clientes = lista }
+            if !clientesCargados, let lista = try? await api.clientes() {
+                clientes = lista
+                clientesCargados = true
+            }
             if let segundos = saltarA, !yaSalto {
                 yaSalto = true
                 pestana = 1
@@ -408,5 +402,40 @@ struct DetalleView: View {
             try await API(ajustes: ajustes).reprocesar(id)
             await cargarHastaTerminar()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// La barra del reproductor, aparte del resto de la pantalla: es lo único que se redibuja dos veces por
+/// segundo mientras suena (antes se redibujaba la reunión entera, con toda la transcripción).
+private struct BarraAudio: View {
+    let reproductor: Reproductor
+    let bajando: Bool
+    let empezar: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button {
+                if reproductor.listo { reproductor.alternar() } else { empezar() }
+            } label: {
+                if bajando { ProgressView() } else {
+                    Image(systemName: reproductor.reproduciendo ? "pause.fill" : "play.fill").font(.title2)
+                }
+            }
+            Button { reproductor.saltar(-15) } label: { Image(systemName: "gobackward.15") }.disabled(!reproductor.listo)
+            Button { reproductor.saltar(15) } label: { Image(systemName: "goforward.15") }.disabled(!reproductor.listo)
+            Text(Formato.marca(reproductor.tiempo)).font(.caption.monospacedDigit())
+            Slider(value: Binding(get: { reproductor.tiempo }, set: { reproductor.ir(a: $0) }),
+                   in: 0 ... max(reproductor.duracion, 1))
+                .disabled(!reproductor.listo)
+            Button { reproductor.cambiarVelocidad() } label: {
+                Text(reproductor.textoVelocidad).font(.caption.monospacedDigit().bold())
+            }
+            Button { reproductor.saltarSilencios.toggle() } label: {
+                Image(systemName: reproductor.saltarSilencios ? "forward.end.circle.fill" : "forward.end.circle")
+            }
+            .accessibilityLabel("Saltar silencios")
+        }
+        .padding()
+        .background(.bar)
     }
 }

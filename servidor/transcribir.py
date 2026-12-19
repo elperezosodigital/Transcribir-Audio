@@ -33,6 +33,7 @@ def modelo():
                 config.MODELO_WHISPER,
                 device="cuda" if cuda else "cpu",
                 compute_type="float16" if cuda else "int8",
+                cpu_threads=config.HILOS,  # sin esto usa 4 núcleos aunque la máquina tenga más
             )
         return _modelo
 
@@ -70,8 +71,15 @@ def transcribir(ruta: Path, personas: int | None = None, idioma: str | None = No
     personas: cuántas personas hablan, o None para adivinarlo.
     """
     audio = cargar_audio(ruta)
-    segmentos, info = modelo().transcribe(
+    motor, extra = modelo(), {}
+    if config.WHISPER_RAPIDO:
+        from faster_whisper import BatchedInferencePipeline
+
+        # Transcribe varios pedazos a la vez: tarda la mitad, pero puede saltearse alguna frase
+        motor, extra = BatchedInferencePipeline(motor), {"batch_size": 8, "without_timestamps": False}
+    segmentos, info = motor.transcribe(
         audio,
+        **extra,
         language=idioma or config.IDIOMA,
         hotwords=palabras or None,
         vad_filter=True,

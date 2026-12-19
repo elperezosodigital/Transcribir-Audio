@@ -2,23 +2,28 @@
 
 Iniciar:  python -m servidor.app
 """
+import hashlib
 import json
 import logging
+import math
 import os
 import re
-import shutil
+import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 from typing import Annotated
 
 import uvicorn
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
+from starlette.middleware.gzip import GZipMiddleware
 
 from . import (buscar as buscador, config, db, exportar, hablantes, plaud, plaud_conexion, procesar, resumen, vigilante,
                vocabulario)
@@ -26,6 +31,71 @@ from .transcribir import como_srt
 
 log = logging.getLogger("app")
 app = FastAPI(title="Transcribir Audio", version="1.0")
+
+MAX_CUERPO = 1 << 20  # 1 MB alcanza y sobra para cualquier pedido que no sea subir un archivo
+
+
+class LimiteDeTamano:
+    """Corta los pedidos demasiado grandes antes de leerlos enteros (para que nadie llene la memoria o el disco)."""
+
+    def __init__(self, app_):
+        self.app = app_
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        cabeceras = dict(scope["headers"])
+        es_archivo = cabeceras.get(b"content-type", b"").startswith(b"multipart/form-data")
+        tope = (config.MAX_SUBIDA_MB << 20) + MAX_CUERPO if es_archivo else MAX_CUERPO
+        try:
+            declarado = int(cabeceras.get(b"content-length", b"0"))
+        except ValueError:
+            declarado = 0
+        recibido = 0
+
+        async def recibir():
+            nonlocal recibido
+            mensaje = await receive()
+            if mensaje["type"] == "http.request":
+                recibido += len(mensaje.get("body", b""))
+                if recibido > tope:
+                    raise HTTPException(413, "El pedido es demasiado grande")
+            return mensaje
+
+        if declarado > tope:
+            respuesta = JSONResponse({"detail": "El pedido es demasiado grande"}, status_code=413)
+            return await respuesta(scope, receive, send)
+        await self.app(scope, recibir, send)
+
+
+# Comprime las respuestas (la transcripción de una reunión larga pesa varias veces menos por la red)
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
+app.add_middleware(LimiteDeTamano)
+
+
+@app.exception_handler(OverflowError)
+def numero_fuera_de_rango(request: Request, exc: OverflowError):
+    """Un id tan grande que no entra en la base: para el que pregunta, simplemente no existe."""
+    return JSONResponse({"detail": "No existe"}, status_code=404)
+
+
+def rapido(datos, pedido: Request | None = None) -> Response:
+    """Respuesta JSON armada directo (sin la conversión genérica de FastAPI, que es lenta con listas grandes).
+    Con `pedido`, si la app ya tiene esta misma respuesta guardada se contesta 304 sin mandar nada."""
+    cuerpo = datos if isinstance(datos, bytes) else json.dumps(
+        datos, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    if pedido is None:
+        return Response(cuerpo, media_type="application/json")
+    etag = '"' + hashlib.blake2b(cuerpo, digest_size=12).hexdigest() + '"'
+    cabeceras = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if etag in pedido.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=cabeceras)
+    return Response(cuerpo, media_type="application/json", headers=cabeceras)
+
+
+def _finito(valor: float | None) -> float | None:
+    """None si no es un número de verdad (infinito o NaN): guardados, rompen la respuesta de toda la reunión."""
+    return valor if valor is not None and math.isfinite(valor) else None
 
 
 def _token(authorization: str) -> str:
@@ -60,17 +130,58 @@ def _reunion(id_: int, usuario: dict) -> dict:
     return datos
 
 
+def _es_suya(id_: int, usuario: dict) -> str:
+    """Chequea que la reunión exista y sea del usuario sin leer la transcripción. Devuelve el estado."""
+    d = db.dueno(id_)
+    if not d or d[1] == "borrada" or d[0] != usuario["id"]:
+        raise HTTPException(404, "No existe esa reunión")
+    return d[1]
+
+
 class Credenciales(BaseModel):
     usuario: str
     contrasena: str
 
 
+# Freno a quien prueba contraseñas: después de MAX_INTENTOS fallidos seguidos para un usuario, el server no
+# vuelve a probar (ni gasta procesador calculando) hasta que pase la espera. Entrar bien borra la cuenta.
+MAX_INTENTOS = 8
+ESPERA_INTENTOS = 60.0
+_intentos: dict[str, tuple[int, float]] = {}  # usuario -> (fallos seguidos, cuándo fue el último)
+_intentos_lock = threading.Lock()
+
+
+def _bloqueado(nombre: str) -> float:
+    """Segundos que faltan para poder volver a intentar (0 = puede)."""
+    with _intentos_lock:
+        fallos, ultimo = _intentos.get(nombre, (0, 0.0))
+        falta = ultimo + ESPERA_INTENTOS - time.monotonic()
+        if falta <= 0:
+            _intentos.pop(nombre, None)
+            return 0
+        return falta if fallos >= MAX_INTENTOS else 0
+
+
+def _anotar_fallo(nombre: str) -> None:
+    with _intentos_lock:
+        if len(_intentos) > 10_000:  # que tampoco se pueda llenar la memoria inventando usuarios
+            _intentos.clear()
+        _intentos[nombre] = (_intentos.get(nombre, (0, 0.0))[0] + 1, time.monotonic())
+
+
 @app.post("/api/login")
 def login(c: Credenciales):
-    resultado = db.iniciar_sesion(c.usuario.strip(), c.contrasena)
+    nombre = c.usuario.strip().lower()[:64]
+    if falta := _bloqueado(nombre):
+        raise HTTPException(429, f"Demasiados intentos. Probá de nuevo en {int(falta) + 1} segundos.",
+                            headers={"Retry-After": str(int(falta) + 1)})
+    resultado = db.iniciar_sesion(c.usuario.strip(), c.contrasena) if len(c.contrasena) <= 1024 else None
     if not resultado:
-        time.sleep(1)  # frena a quien pruebe contraseñas al azar
+        _anotar_fallo(nombre)
+        time.sleep(0.5)  # frena a quien pruebe contraseñas al azar
         raise HTTPException(401, "Usuario o contraseña incorrectos")
+    with _intentos_lock:
+        _intentos.pop(nombre, None)
     token, u = resultado
     return {"token": token, "usuario": u["usuario"], "nombre": u["nombre"], "es_admin": bool(u["es_admin"]),
             "cambiar_contrasena": bool(u["cambiar_clave"])}
@@ -165,8 +276,11 @@ def crear_usuario(n: UsuarioNuevo, admin: Admin):
         raise HTTPException(400, f"Ya existe el usuario '{nombre_usuario}'")
     if len(n.contrasena) < 8:
         raise HTTPException(400, "La contraseña tiene que tener al menos 8 caracteres")
-    uid = db.crear_usuario(nombre_usuario, n.nombre.strip() or nombre_usuario, n.contrasena, es_admin=n.es_admin,
-                           cambiar_clave=True)
+    try:
+        uid = db.crear_usuario(nombre_usuario, n.nombre.strip() or nombre_usuario, n.contrasena, es_admin=n.es_admin,
+                               cambiar_clave=True)
+    except sqlite3.IntegrityError:  # dos altas del mismo usuario a la vez: la segunda llega cuando ya existe
+        raise HTTPException(400, f"Ya existe el usuario '{nombre_usuario}'") from None
     log.info("%s creó el usuario %s desde la app", admin["usuario"], nombre_usuario)
     return _usuario_publico(next(u for u in db.usuarios() if u["id"] == uid))
 
@@ -188,7 +302,7 @@ def poner_contrasena_temporal(id_: int, c: ContrasenaTemporal, admin: Admin):
 
 @app.get("/api/estado")
 def ver_estado(usuario: Usuario):
-    return {**procesar.estado, "pendientes": len(db.pendientes(usuario["id"])), "modelo_whisper": config.MODELO_WHISPER,
+    return {**procesar.estado, "pendientes": db.contar_pendientes(usuario["id"]), "modelo_whisper": config.MODELO_WHISPER,
             "plaud_activo": config.PLAUD_ACTIVO, "plaud_conectado": plaud.conectado(usuario["usuario"]),
             "resumen_activo": config.RESUMEN_ACTIVO}
 
@@ -210,16 +324,28 @@ def _ultima_version_app() -> dict:
     return {"app_version": version.group(1) if version else None, "app_build": int(build.group(1)) if build else None}
 
 
+_commit: dict = {"hasta": 0.0, "valor": (None, None)}
+
+
+def _commit_actual() -> tuple[str | None, str | None]:
+    """Qué versión del código está corriendo. Preguntarle a git tarda, y solo cambia cuando el server se
+    actualiza (y ahí se reinicia), así que se pregunta como mucho una vez por minuto."""
+    if time.monotonic() > _commit["hasta"]:
+        try:
+            commit, fecha = vigilante.git("log", "-1", "--format=%h|%cI", timeout=10).split("|")
+        except Exception:
+            commit, fecha = None, None
+        _commit.update(hasta=time.monotonic() + 60, valor=(commit, fecha))
+    return _commit["valor"]
+
+
 @app.get("/api/version")
 def ver_version(usuario: Usuario):
     try:
         estado = json.loads(vigilante.ESTADO.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         estado = {}
-    try:
-        commit, fecha = vigilante.git("log", "-1", "--format=%h|%cI", timeout=10).split("|")
-    except Exception:
-        commit, fecha = None, None
+    commit, fecha = _commit_actual()
     return {"commit": commit, "fecha": fecha, "ultima_revision": estado.get("ultima_revision"),
             "actualizado_en": estado.get("actualizado_en"), "ultimo_error": estado.get("ultimo_error"),
             "actualiza_solo": os.environ.get("TRANSCRIBIR_VIGILADO") == "1" and vigilante.ACTUALIZAR_SOLO,
@@ -234,27 +360,63 @@ def actualizar_ahora(usuario: Usuario):
 
 
 @app.get("/api/reuniones")
-def listar(usuario: Usuario, buscar: str | None = None, cliente: int | None = None):
-    return db.listar(usuario["id"], buscar, cliente_id=cliente)
+def listar(usuario: Usuario, pedido: Request, buscar: str | None = None, cliente: int | None = None):
+    return rapido(db.listar_json(usuario["id"], (buscar or "")[:200], cliente_id=cliente).encode("utf-8", "replace"), pedido)
+
+
+# Columnas que se guardan como JSON y viajan tal cual a la app, con el valor que va si están vacías o rotas
+_JSON_DE_REUNION = {"segmentos": "[]", "hablantes": "{}", "mapa": "null", "marcas": "[]", "capitulos": "[]",
+                    "datos": "{}", "etiquetas": "[]"}
+_CIERRE = {"[": "]", "{": "}"}
+
+
+def _json_sano(texto: str | None, vacio: str) -> str:
+    """El JSON guardado, si tiene pinta de estar entero; si no, el valor vacío (o lo que se pueda rescatar)."""
+    if not texto:
+        return vacio
+    if texto == "null" or (_CIERRE.get(texto[0]) == texto[-1] and vacio[0] in (texto[0], "n")):
+        return texto
+    return vacio
 
 
 @app.get("/api/reuniones/{id_}")
-def obtener(id_: int, usuario: Usuario):
-    datos = _reunion(id_, usuario)
-    datos["tiene_audio"] = bool(datos.pop("archivo_audio", None))
-    datos["voces_reconocibles"] = sorted(datos.pop("voces", None) or {})  # qué voces tienen huella (sin los números)
-    datos["puntos"] = db.puntos(id_)
-    datos["fotos"] = db.fotos(id_)
-    datos["cliente"] = (db.cliente(datos["cliente_id"], usuario["id"]) or {}).get("nombre")
-    return datos
+def obtener(id_: int, usuario: Usuario, pedido: Request):
+    """Abrir una reunión. La transcripción ya está guardada como JSON: se manda tal cual, sin desarmarla y
+    volverla a armar en cada pedido (eso era lo más lento de abrir una reunión larga)."""
+    d = db.cruda(id_)
+    if not d or d["estado"] == "borrada" or d["usuario_id"] != usuario["id"]:
+        raise HTTPException(404, "No existe esa reunión")
+    crudos = {clave: _json_sano(d.pop(clave, None), vacio) for clave, vacio in _JSON_DE_REUNION.items()}
+    if '"texto"' not in crudos["segmentos"]:
+        crudos["segmentos"] = "[]"
+    voces = d.pop("voces", None)
+    d["tiene_audio"] = bool(d.pop("archivo_audio", None))
+    try:  # qué voces tienen huella (sin los números)
+        d["voces_reconocibles"] = sorted(json.loads(voces)) if voces else []
+    except ValueError:
+        d["voces_reconocibles"] = []
+    d["puntos"] = db.puntos(id_)
+    d["fotos"] = db.fotos(id_)
+    d["cliente"] = (db.cliente(d["cliente_id"], usuario["id"]) or {}).get("nombre")
+    chico = json.dumps(d, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    cuerpo = chico[:-1] + "".join(f',"{clave}":{valor}' for clave, valor in crudos.items()) + "}"
+    try:
+        return rapido(cuerpo.encode(), pedido)
+    except UnicodeEncodeError:  # texto con medio carácter suelto: se arma por el camino lento, que lo limpia
+        return rapido({**d, **{c: json.loads(v) for c, v in crudos.items()}}, pedido)
 
 
 TODO_INCLUIDO = {"resumen", "mapa", "transcripcion"}
 
 
 @app.get("/api/reuniones/{id_}/texto", response_class=PlainTextResponse)
-def texto(id_: int, usuario: Usuario):
-    return exportar.markdown(_reunion(id_, usuario), TODO_INCLUIDO)
+def texto(id_: int, usuario: Usuario, pedido: Request):
+    cuerpo = exportar.markdown(_reunion(id_, usuario), TODO_INCLUIDO).encode("utf-8", "replace")
+    etag = '"' + hashlib.blake2b(cuerpo, digest_size=12).hexdigest() + '"'
+    cabeceras = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if etag in pedido.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=cabeceras)
+    return Response(cuerpo, media_type="text/plain; charset=utf-8", headers=cabeceras)
 
 
 @app.get("/api/reuniones/{id_}/srt", response_class=PlainTextResponse)
@@ -310,7 +472,7 @@ class Pregunta(BaseModel):
 
 @app.get("/api/reuniones/{id_}/preguntas")
 def ver_preguntas(id_: int, usuario: Usuario):
-    _reunion(id_, usuario)
+    _es_suya(id_, usuario)
     return db.preguntas(id_)
 
 
@@ -330,34 +492,65 @@ def preguntar(id_: int, p: Pregunta, usuario: Usuario):
 
 @app.delete("/api/reuniones/{id_}/preguntas")
 def borrar_preguntas(id_: int, usuario: Usuario):
-    _reunion(id_, usuario)
+    _es_suya(id_, usuario)
     db.borrar_preguntas(id_)
     return {"ok": True}
 
 
 @app.get("/api/reuniones/{id_}/audio")
 def audio(id_: int, usuario: Usuario):
-    ruta = _reunion(id_, usuario)["archivo_audio"]
+    _es_suya(id_, usuario)
+    ruta = (db.cruda(id_) or {}).get("archivo_audio")
     if not ruta or not Path(ruta).exists():
         raise HTTPException(404, "El audio no está en el server")
-    return FileResponse(_para_iphone(Path(ruta)), media_type="audio/mp4")
+    return FileResponse(_para_iphone(Path(ruta), id_), media_type="audio/mp4")
 
 
-def _para_iphone(ruta: Path) -> Path:
-    """El iPhone no reproduce OGG/Opus: se convierte una vez a M4A (AAC) y se guarda al lado."""
+_convirtiendo: dict[int, threading.Lock] = {}
+_convirtiendo_lock = threading.Lock()
+
+
+def _para_iphone(ruta: Path, id_: int) -> Path:
+    """El iPhone no reproduce OGG/Opus: se convierte una vez a M4A (AAC) y se guarda en datos/audios.
+    (No al lado del original: si el original está en la carpeta del celular, la copia se tomaba como un audio nuevo.)"""
     if ruta.suffix.lower() == ".m4a":
         return ruta
-    destino = ruta.with_name(ruta.name + ".m4a")
-    if not destino.exists():
-        temporal = destino.with_name(destino.stem + ".tmp.m4a")
-        proc = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(ruta), "-vn", "-ac", "1", "-c:a", "aac", "-b:a", "64k", str(temporal)],
-            capture_output=True,
-        )
-        if proc.returncode != 0:
-            raise HTTPException(500, "No se pudo convertir el audio")
-        temporal.replace(destino)
+    viejo = ruta.with_name(ruta.name + ".m4a")  # donde lo dejaban las versiones anteriores
+    if viejo.exists() and viejo.parent.resolve() == config.AUDIOS.resolve():
+        return viejo
+    destino = procesar.copia_para_iphone(id_)
+    with _convirtiendo_lock:
+        candado = _convirtiendo.setdefault(id_, threading.Lock())
+    with candado:  # si llegan varios pedidos del mismo audio a la vez, convierte uno solo y los demás esperan
+        if not destino.exists():
+            temporal = destino.with_name(f"{destino.stem}.{secrets.token_hex(4)}.tmp.m4a")
+            try:
+                proc = subprocess.run(
+                    ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(ruta), "-vn", "-ac", "1", "-c:a", "aac",
+                     "-b:a", "64k", str(temporal)], capture_output=True)
+                if proc.returncode != 0:
+                    raise HTTPException(500, "No se pudo convertir el audio")
+                temporal.replace(destino)
+            finally:
+                temporal.unlink(missing_ok=True)
     return destino
+
+
+def _guardar_subida(archivo: UploadFile, destino: Path, tope_mb: int) -> None:
+    """Guarda un archivo subido sin pasarse del tope. Si se pasa o llega vacío, no deja nada en el disco."""
+    tope, total = tope_mb << 20, 0
+    try:
+        with open(destino, "wb") as f:
+            while trozo := archivo.file.read(1 << 20):
+                total += len(trozo)
+                if total > tope:
+                    raise HTTPException(413, f"El archivo pesa más de {tope_mb} MB, que es el máximo")
+                f.write(trozo)
+        if total == 0:
+            raise HTTPException(400, "El archivo llegó vacío")
+    except BaseException:
+        destino.unlink(missing_ok=True)
+        raise
 
 
 @app.post("/api/reuniones", status_code=201)
@@ -370,15 +563,16 @@ def subir(usuario: Usuario, archivo: UploadFile = File(...), titulo: str | None 
     if extension not in procesar.EXTENSIONES:
         raise HTTPException(400, f"Formato no soportado: {extension or 'sin extensión'}")
     limpio = re.sub(r"[^\w.-]", "_", Path(nombre).stem)[:60]
-    destino = config.AUDIOS / f"subida_{usuario['usuario'].lower()}_{int(time.time())}_{limpio}{extension}"
-    with open(destino, "wb") as f:
-        shutil.copyfileobj(archivo.file, f)
+    # el pedacito al azar evita que dos audios con el mismo nombre subidos en el mismo segundo se pisen
+    destino = config.AUDIOS / (f"subida_{usuario['usuario'].lower()}_{int(time.time())}_{secrets.token_hex(3)}"
+                               f"_{limpio}{extension}")
+    _guardar_subida(archivo, destino, config.MAX_SUBIDA_MB)
     id_ = db.crear(usuario["id"], "subida", f"subida:{destino.name}", titulo or Path(nombre).stem, None, None, str(destino))
     extras = {}
     if marcas:
         try:
             extras["marcas"] = _marcas(json.loads(marcas))
-        except (json.JSONDecodeError, TypeError, ValueError):
+        except (ValueError, RecursionError):
             pass  # unas marcas mal formadas no tienen que impedir la subida del audio
     if notas and notas.strip():
         extras["notas"] = notas.strip()[:5000]
@@ -394,8 +588,11 @@ def _marcas(lista) -> list[dict]:
     """Ordena y limpia los momentos marcados: [{"seg": 125.0, "nota": "..."}]."""
     limpias = []
     for m in lista if isinstance(lista, list) else []:
-        seg = float(m["seg"])
-        if seg >= 0:
+        try:
+            seg = float(m["seg"])
+        except (TypeError, KeyError, ValueError, OverflowError):
+            continue  # una marca mal armada se saltea; las demás valen
+        if math.isfinite(seg) and seg >= 0:
             limpias.append({"seg": round(seg, 1), "nota": str(m.get("nota") or "").strip()[:300]})
     return sorted(limpias, key=lambda m: m["seg"])[:200]
 
@@ -422,9 +619,9 @@ def renombrar(id_: int, cambios: Cambios, usuario: Usuario):
         campos["titulo"] = cambios.titulo.strip()[:200]
     if cambios.hablantes is not None:
         nombres = dict(d["hablantes"])
-        resumen_, mapa = d["resumen"] or "", json.dumps(d["mapa"], ensure_ascii=False) if d["mapa"] else ""
+        resumen_, mapa = d["resumen"] or "", d["mapa"]
         for clave, nombre in cambios.hablantes.items():
-            if not clave.isdigit():
+            if not (clave.isascii() and clave.isdigit() and len(clave) <= 3):
                 raise HTTPException(400, "Hablante inválido")
             anterior = nombres.get(clave) or f"Persona {int(clave) + 1}"
             nombre = nombre.replace("\\", "").replace('"', "'").strip()[:60]
@@ -438,7 +635,7 @@ def renombrar(id_: int, cambios: Cambios, usuario: Usuario):
             # El resumen y el mapa ya escritos también pasan a decir el nombre nuevo
             patron = re.compile(rf"(?<!\w){re.escape(anterior)}(?![\w])")
             resumen_ = patron.sub(lambda _: nuevo, resumen_)
-            mapa = patron.sub(lambda _: nuevo, mapa)
+            mapa = _en_el_mapa(mapa, lambda t: patron.sub(lambda _: nuevo, t))
         campos["hablantes"] = nombres
         if d["resumen"]:
             campos["resumen"] = resumen_
@@ -457,6 +654,15 @@ def renombrar(id_: int, cambios: Cambios, usuario: Usuario):
     if campos:
         db.actualizar(id_, **campos)
     return {"ok": True}
+
+
+def _en_el_mapa(nodo, cambiar):
+    """Aplica un cambio de texto a cada nodo del mapa mental. Se cambia el texto de los nodos, no el JSON entero:
+    así corregir la palabra "texto" o "hijos" (que el mapa usa por dentro) no lo rompe."""
+    if not isinstance(nodo, dict):
+        return nodo
+    return {**nodo, "texto": cambiar(str(nodo.get("texto") or "")),
+            "hijos": [_en_el_mapa(h, cambiar) for h in nodo.get("hijos") or [] if isinstance(h, dict)]}
 
 
 def _aprender_voz(usuario_id: int, nombre: str, vector: list[float] | None) -> None:
@@ -486,7 +692,11 @@ class Reproceso(BaseModel):
 
 @app.post("/api/reuniones/{id_}/reprocesar")
 def reprocesar(id_: int, usuario: Usuario, cuerpo: Reproceso | None = None):
-    _reunion(id_, usuario)
+    _es_suya(id_, usuario)
+    d = db.cruda(id_)
+    # De Plaud se puede volver a bajar; lo demás necesita que el audio siga en el server
+    if d["origen"] != "plaud" and not (d["archivo_audio"] and Path(d["archivo_audio"]).exists()):
+        raise HTTPException(409, "El audio de esta reunión ya no está en el server: no se puede volver a transcribir")
     personas = cuerpo.personas if cuerpo and cuerpo.personas and 1 <= cuerpo.personas <= 20 else None
     db.actualizar(id_, estado="pendiente", error=None, personas=personas)
     procesar.avisar_trabajo_nuevo()
@@ -495,9 +705,11 @@ def reprocesar(id_: int, usuario: Usuario, cuerpo: Reproceso | None = None):
 
 @app.delete("/api/reuniones/{id_}")
 def borrar(id_: int, usuario: Usuario):
-    d = _reunion(id_, usuario)
-    if d["archivo_audio"] and d["origen"] == "subida":
-        Path(d["archivo_audio"]).unlink(missing_ok=True)
+    _es_suya(id_, usuario)
+    d = db.cruda(id_)
+    # Se borra el audio que guardó el server (subidas, Plaud y la copia para el iPhone). Lo que vos dejaste
+    # en tu carpeta del celular no se toca.
+    procesar.borrar_audio(id_, d["archivo_audio"])
     for archivo in db.archivos_de_fotos(id_):
         (config.FOTOS / archivo).unlink(missing_ok=True)
     db.borrar(id_)
@@ -534,18 +746,22 @@ class PuntoNuevo(BaseModel):
 def _fecha_valida(fecha: str | None) -> str | None:
     if not fecha:
         return None
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fecha):
-        raise HTTPException(400, "La fecha tiene que ser AAAA-MM-DD")
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fecha):
+            raise ValueError
+        date.fromisoformat(fecha)  # que además exista (no 30 de febrero)
+    except ValueError:
+        raise HTTPException(400, "La fecha tiene que ser AAAA-MM-DD y existir") from None
     return fecha
 
 
 @app.post("/api/reuniones/{id_}/puntos/nuevo", status_code=201)
 def agregar_punto(id_: int, p: PuntoNuevo, usuario: Usuario):
-    _reunion(id_, usuario)
+    _es_suya(id_, usuario)
     if p.tipo not in db.TIPOS_PUNTO or not p.texto.strip():
         raise HTTPException(400, "Falta el texto o el tipo no existe")
     nuevo = db.crear_punto(id_, usuario["id"], p.tipo, p.texto.strip()[:300], (p.quien or "").strip()[:60] or None,
-                           fecha=_fecha_valida(p.fecha), inicio=p.inicio, manual=True)
+                           fecha=_fecha_valida(p.fecha), inicio=_finito(p.inicio), manual=True)
     return {"id": nuevo}
 
 
@@ -585,7 +801,8 @@ def borrar_punto(id_: int, usuario: Usuario):
 @app.get("/api/pendientes")
 def pendientes(usuario: Usuario, todas: bool = False, cliente: int | None = None):
     """Tareas de todas las reuniones juntas; con todas=true incluye las ya hechas."""
-    return db.puntos_de_usuario(usuario["id"], ("tarea",), solo_abiertos=not todas, cliente_id=cliente)
+    return rapido(db.puntos_de_usuario_json(usuario["id"], ("tarea",), solo_abiertos=not todas,
+                                            cliente_id=cliente).encode("utf-8", "replace"))
 
 
 @app.post("/api/reuniones/{id_}/seguimiento", status_code=201)
@@ -626,8 +843,15 @@ def corregir(id_: int, c: Correccion, usuario: Usuario):
         campos["resumen"], n = vocabulario.reemplazar(d["resumen"], regla)
         cambios += n
     if d["mapa"]:
-        campos["mapa"], n = vocabulario.reemplazar(json.dumps(d["mapa"], ensure_ascii=False), regla)
-        cambios += n
+        cuenta = [0]
+
+        def en_nodo(t: str) -> str:
+            nuevo_, n_ = vocabulario.reemplazar(t, regla)
+            cuenta[0] += n_
+            return nuevo_
+
+        campos["mapa"] = _en_el_mapa(d["mapa"], en_nodo)
+        cambios += cuenta[0]
     for punto in db.puntos(id_):
         texto, n = vocabulario.reemplazar(punto["texto"], regla)
         if n:
@@ -664,7 +888,7 @@ def guardar_vocabulario(v: Vocabulario, usuario: Usuario):
 @app.get("/api/buscar")
 def buscar_en_todo(usuario: Usuario, q: str = ""):
     """En qué reuniones y en qué minuto se dijo algo (sin distinguir tildes ni mayúsculas)."""
-    return buscador.buscar(usuario["id"], q.strip()[:200])
+    return rapido(buscador.buscar(usuario["id"], q.strip()[:200]))
 
 
 # ---- Clientes ---------------------------------------------------------------------------------
@@ -703,7 +927,7 @@ def _campos_cliente(d: DatosCliente) -> dict:
 
 @app.get("/api/clientes")
 def ver_clientes(usuario: Usuario):
-    return db.clientes(usuario["id"])
+    return rapido(db.clientes(usuario["id"]))
 
 
 @app.post("/api/clientes", status_code=201)
@@ -722,14 +946,14 @@ def ficha_cliente(id_: int, usuario: Usuario):
     """Todo lo del cliente junto, para repasar antes de la próxima visita."""
     c = _cliente(id_, usuario)
     uid = usuario["id"]
-    return {
+    return rapido({
         **c,
         "reuniones": db.listar(uid, cliente_id=id_),
         "pendientes": db.puntos_de_usuario(uid, ("tarea",), cliente_id=id_),
         "decisiones": db.puntos_de_usuario(uid, ("decision",), solo_abiertos=False, cliente_id=id_, limite=60),
         "preguntas": db.puntos_de_usuario(uid, ("pregunta",), cliente_id=id_, limite=60),
         "fechas": db.puntos_de_usuario(uid, ("fecha",), cliente_id=id_, limite=60),
-    }
+    })
 
 
 @app.patch("/api/clientes/{id_}")
@@ -750,19 +974,20 @@ def borrar_cliente(id_: int, usuario: Usuario):
 # ---- Fotos ------------------------------------------------------------------------------------
 
 EXTENSIONES_FOTO = {".jpg", ".jpeg", ".png", ".heic", ".webp"}
+MAX_FOTO_MB = 40
 
 
 @app.post("/api/reuniones/{id_}/fotos", status_code=201)
 def subir_foto(id_: int, usuario: Usuario, archivo: UploadFile = File(...), seg: float | None = Form(None),
                nota: str | None = Form(None)):
     """Una foto de la obra (pizarrón, etiqueta de un material, medida), con el minuto de la grabación en que se sacó."""
-    _reunion(id_, usuario)
+    _es_suya(id_, usuario)
     extension = Path(archivo.filename or "foto.jpg").suffix.lower()
     if extension not in EXTENSIONES_FOTO:
         raise HTTPException(400, "Formato de foto no soportado")
-    nombre = f"{id_}_{int(time.time() * 1000)}{extension}"
-    with open(config.FOTOS / nombre, "wb") as f:
-        shutil.copyfileobj(archivo.file, f)
+    nombre = f"{id_}_{int(time.time() * 1000)}_{secrets.token_hex(3)}{extension}"
+    _guardar_subida(archivo, config.FOTOS / nombre, MAX_FOTO_MB)
+    seg = _finito(seg)
     nuevo = db.crear_foto(id_, usuario["id"], nombre, seg if seg is not None and seg >= 0 else None,
                           (nota or "").strip()[:300] or None)
     return {"id": nuevo}
@@ -773,7 +998,8 @@ def ver_foto(id_: int, usuario: Usuario):
     f = db.foto(id_, usuario["id"])
     if not f or not (config.FOTOS / f["archivo"]).exists():
         raise HTTPException(404, "No existe esa foto")
-    return FileResponse(config.FOTOS / f["archivo"])
+    # una foto no cambia nunca: la app la guarda y no la vuelve a bajar
+    return FileResponse(config.FOTOS / f["archivo"], headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
 @app.delete("/api/fotos/{id_}")

@@ -104,10 +104,22 @@ struct FotosSeccion: View {
         }
     }
 
+    /// Fotos ya bajadas en esta sesión de la app: al volver a abrir la reunión no se bajan otra vez.
+    private static let memoria: NSCache<NSNumber, UIImage> = {
+        let c = NSCache<NSNumber, UIImage>()
+        c.countLimit = 60
+        return c
+    }()
+
     private func cargarMiniaturas() async {
         guard let api = try? API(ajustes: ajustes) else { return }
         for f in fotos where imagenes[f.id] == nil {
-            if let datos = try? await api.foto(f.id), let imagen = UIImage(data: datos) { imagenes[f.id] = imagen }
+            if let guardada = Self.memoria.object(forKey: NSNumber(value: f.id)) {
+                imagenes[f.id] = guardada
+            } else if let datos = try? await api.foto(f.id), let imagen = UIImage(data: datos) {
+                Self.memoria.setObject(imagen, forKey: NSNumber(value: f.id))
+                imagenes[f.id] = imagen
+            }
         }
     }
 

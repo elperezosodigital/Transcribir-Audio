@@ -69,3 +69,15 @@ DIAS_GUARDAR_AUDIO = int(os.environ.get("DIAS_GUARDAR_AUDIO", "0"))
 
 FOTOS = DATOS / "fotos"
 FOTOS.mkdir(parents=True, exist_ok=True)
+
+# Tamaño máximo de un audio o video subido desde la app, en MB (una reunión de 3 horas pesa unos 100 MB).
+MAX_SUBIDA_MB = int(os.environ.get("MAX_SUBIDA_MB", "2048"))
+
+# Cuántos núcleos del procesador usan Whisper y el separador de voces. 0 = lo decide solo: los núcleos reales
+# de la máquina (la mitad de los que muestra Windows, que cuenta doble), y nunca menos de 4.
+_nucleos = os.cpu_count() or 4
+HILOS = int(os.environ.get("HILOS", "0")) or (_nucleos if _nucleos <= 4 else max(4, _nucleos // 2))
+
+# Modo rápido de Whisper: transcribe varios pedazos del audio a la vez y tarda más o menos la mitad.
+# Viene apagado porque en la prueba (10 minutos de conversación) se salteó cerca del 3 % de las palabras.
+WHISPER_RAPIDO = os.environ.get("WHISPER_RAPIDO", "no").lower() in ("si", "sí", "1", "true", "yes")
