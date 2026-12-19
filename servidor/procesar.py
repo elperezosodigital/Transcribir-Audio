@@ -171,7 +171,11 @@ def procesar(fila) -> None:
             db.actualizar(id_, estado="listo")
     except Exception as e:
         log.exception("Error procesando %s", fila["titulo"])
-        db.actualizar(id_, estado="error", error=str(e)[:1000])
+        error = str(e)
+        if "Could not find module" in error or "DLL load failed" in error:
+            error = ("A Windows le falta una pieza de Microsoft Visual C++ para transcribir. El server la instala solo al "
+                     "actualizarse y vuelve a intentar esta grabación al reiniciar. Detalle: " + error)
+        db.actualizar(id_, estado="error", error=error[:1000])
     finally:
         estado["trabajando_en"] = None
 
@@ -247,6 +251,10 @@ def borrar_audios_viejos(dias: int) -> int:
 
 def ciclo() -> None:
     """Corre para siempre en un hilo aparte."""
+    # Las que fallaron porque a Windows le faltaba una DLL (ya resuelto con msvc-runtime) se vuelven a intentar
+    for fila in db.con_error_de_dll():
+        log.info("Vuelvo a intentar %s (antes falló por una DLL que faltaba)", fila["titulo"])
+        db.actualizar(fila["id"], estado="pendiente", error=None)
     # Lo que quedó a medias si el server se apagó vuelve a empezar
     for fila in db.pendientes():
         if fila["estado"] != "pendiente" and not solo_resumen(fila):

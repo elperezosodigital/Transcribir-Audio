@@ -325,6 +325,14 @@ def reemplazar_puntos(reunion_id: int, usuario_id: int, nuevos: list[dict]) -> N
                  p.get("hora"), p.get("inicio"), int((p["tipo"], p["texto"].strip().lower()) in hechos), p.get("cita"), ahora))
 
 
+def con_error_de_dll() -> list[sqlite3.Row]:
+    """Reuniones que fallaron porque a Windows le faltaba una DLL (p. ej. msvcp140.dll para Whisper)."""
+    with _lock:
+        return _con.execute(
+            "SELECT * FROM reuniones WHERE estado='error' AND "
+            "(error LIKE '%Could not find module%' OR error LIKE '%DLL load failed%') ORDER BY id").fetchall()
+
+
 def pendientes_de_puntos() -> list[int]:
     """Reuniones a las que el usuario pidió (volver a) sacarles los puntos clave."""
     with _lock:
