@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Muestra el Markdown simple que genera el server: títulos ##, viñetas y **negritas**.
-struct MarkdownView: View {
+struct MarkdownView: View, Equatable {
     let texto: String
 
     var body: some View {

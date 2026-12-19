@@ -29,6 +29,29 @@ struct SesionIniciada: Decodable {
     }
 }
 
+/// Guarda la última respuesta de los pedidos que la app repite seguido (la lista y la reunión abierta).
+/// Si el server avisa que no cambió nada (304), se usa la guardada y no se vuelve a bajar.
+actor RespuestasGuardadas {
+    static let shared = RespuestasGuardadas()
+    private var guardadas: [String: (etag: String, datos: Data)] = [:]
+    private var orden: [String] = []
+
+    func etag(_ clave: String) -> String? { guardadas[clave]?.etag }
+    func datos(_ clave: String) -> Data? { guardadas[clave]?.datos }
+
+    func guardar(_ clave: String, etag: String, datos: Data) {
+        guardadas[clave] = (etag, datos)
+        orden.removeAll { $0 == clave }
+        orden.append(clave)
+        while orden.count > 12 { guardadas[orden.removeFirst()] = nil }  // tope de memoria
+    }
+
+    func vaciar() {
+        guardadas = [:]
+        orden = []
+    }
+}
+
 struct API {
     let base: URL
     let token: String
@@ -90,13 +113,41 @@ struct API {
         try JSONDecoder().decode(T.self, from: try await enviar(p))
     }
 
+    /// Como `enviar`, pero si el server dice que la respuesta es la misma de la última vez no la vuelve a bajar.
+    func enviarSiCambio(_ pedidoOriginal: URLRequest) async throws -> Data {
+        var p = pedidoOriginal
+        let clave = "\(token.suffix(12))|\(p.url?.absoluteString ?? "")"
+        p.cachePolicy = .reloadIgnoringLocalCacheData  // la memoria la maneja la app, no el sistema
+        if let etag = await RespuestasGuardadas.shared.etag(clave) {
+            p.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (datos, respuesta) = try await URLSession.shared.data(for: p)
+        let http = respuesta as? HTTPURLResponse
+        let codigo = http?.statusCode ?? 0
+        if codigo == 304, let guardados = await RespuestasGuardadas.shared.datos(clave) { return guardados }
+        if codigo == 401 { throw ErrorAPI.sesionVencida }
+        guard (200 ..< 300).contains(codigo) else {
+            throw ErrorAPI.servidor(codigo, String(data: datos, encoding: .utf8) ?? "")
+        }
+        if let etag = http?.value(forHTTPHeaderField: "ETag") {
+            await RespuestasGuardadas.shared.guardar(clave, etag: etag, datos: datos)
+        }
+        return datos
+    }
+
     func reuniones(buscar: String? = nil) async throws -> [ResumenReunion] {
         let consulta = (buscar?.isEmpty == false) ? [URLQueryItem(name: "buscar", value: buscar)] : []
-        return try await json(pedido("api/reuniones", consulta: consulta))
+        return try JSONDecoder().decode([ResumenReunion].self,
+                                        from: try await enviarSiCambio(pedido("api/reuniones", consulta: consulta)))
     }
 
     func reunion(_ id: Int) async throws -> Reunion {
-        try await json(pedido("api/reuniones/\(id)"))
+        try JSONDecoder().decode(Reunion.self, from: try await datosReunion(id))
+    }
+
+    /// La reunión tal como la manda el server, para poder ver si cambió antes de volver a armarla.
+    func datosReunion(_ id: Int) async throws -> Data {
+        try await enviarSiCambio(pedido("api/reuniones/\(id)"))
     }
 
     func estado() async throws -> EstadoServidor {
@@ -104,7 +155,7 @@ struct API {
     }
 
     func textoCompleto(_ id: Int) async throws -> String {
-        String(decoding: try await enviar(pedido("api/reuniones/\(id)/texto")), as: UTF8.self)
+        String(decoding: try await enviarSiCambio(pedido("api/reuniones/\(id)/texto")), as: UTF8.self)
     }
 
     /// Baja el audio a un archivo temporal para reproducirlo.
@@ -130,8 +181,8 @@ struct API {
         p.timeoutInterval = 600
         p.setValue("multipart/form-data; boundary=\(limite)", forHTTPHeaderField: "Content-Type")
 
-        var cuerpo = Data()
-        func agregar(_ s: String) { cuerpo.append(Data(s.utf8)) }
+        var cabecera = Data()
+        func agregar(_ s: String) { cabecera.append(Data(s.utf8)) }
         if let titulo, !titulo.isEmpty {
             agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"titulo\"\r\n\r\n\(titulo)\r\n")
         }
@@ -141,12 +192,29 @@ struct API {
         if !notas.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"notas\"\r\n\r\n\(notas)\r\n")
         }
-        agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"\(archivo.lastPathComponent)\"\r\n")
+        let nombre = archivo.lastPathComponent.replacingOccurrences(of: "\"", with: "'")
+        agregar("--\(limite)\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"\(nombre)\"\r\n")
         agregar("Content-Type: application/octet-stream\r\n\r\n")
-        cuerpo.append(try Data(contentsOf: archivo))
-        agregar("\r\n--\(limite)--\r\n")
 
-        let (datos, respuesta) = try await URLSession.shared.upload(for: p, from: cuerpo)
+        // El pedido se arma en un archivo temporal copiando el audio de a pedazos, y se sube desde ahí:
+        // así una grabación de dos horas (o un video) no se carga entera en la memoria del iPhone.
+        let temporal = FileManager.default.temporaryDirectory.appending(path: "subida-\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: temporal) }
+        let cabeceraLista = cabecera
+        try await Task.detached(priority: .userInitiated) {
+            FileManager.default.createFile(atPath: temporal.path(percentEncoded: false), contents: nil)
+            let salida = try FileHandle(forWritingTo: temporal)
+            defer { try? salida.close() }
+            let entrada = try FileHandle(forReadingFrom: archivo)
+            defer { try? entrada.close() }
+            try salida.write(contentsOf: cabeceraLista)
+            while let trozo = try entrada.read(upToCount: 1 << 20), !trozo.isEmpty {
+                try salida.write(contentsOf: trozo)
+            }
+            try salida.write(contentsOf: Data("\r\n--\(limite)--\r\n".utf8))
+        }.value
+
+        let (datos, respuesta) = try await URLSession.shared.upload(for: p, fromFile: temporal)
         let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
         if codigo == 401 { throw ErrorAPI.sesionVencida }
         guard (200 ..< 300).contains(codigo) else {

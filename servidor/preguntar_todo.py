@@ -59,9 +59,10 @@ def buscar_contexto(usuario_id: int, claves: list[str]) -> tuple[str, list[dict]
     reuniones = db.reuniones_con_texto(usuario_id)
     pedazos: list[dict] = []
     resumenes: list[dict] = []
+    puntos_de_todas = db.puntos_por_reunion(usuario_id)  # una sola consulta en vez de una por reunión
     for r in reuniones:
-        segmentos = json.loads(r["segmentos"]) if r["segmentos"] else []
-        nombres = json.loads(r["hablantes"]) if r["hablantes"] else {}
+        segmentos = [s for s in db._json(r["segmentos"], []) if isinstance(s, dict) and "texto" in s]
+        nombres = db._json(r["hablantes"], {})
         fecha = (r["grabada_en"] or r["creada_en"] or "")[:10]
         for i in range(0, len(segmentos), VENTANA // 2):  # pedazos que se pisan a la mitad
             grupo = segmentos[i:i + VENTANA]
@@ -70,7 +71,7 @@ def buscar_contexto(usuario_id: int, claves: list[str]) -> tuple[str, list[dict]
             texto = " ".join(f"{quien(s, nombres) + ': ' if quien(s, nombres) else ''}{s['texto']}" for s in grupo)
             pedazos.append({"id": r["id"], "titulo": r["titulo"], "fecha": fecha, "inicio": grupo[0]["inicio"],
                             "texto": texto, "plano": plano(texto)})
-        puntos = db.puntos(r["id"])
+        puntos = puntos_de_todas.get(r["id"], [])
         texto = (r["resumen"] or "") + "\n" + (r["notas"] or "") + "\n" + "\n".join(
             f"- {p['tipo']}: {p['texto']}" for p in puntos)
         if texto.strip():
@@ -78,10 +79,10 @@ def buscar_contexto(usuario_id: int, claves: list[str]) -> tuple[str, list[dict]
 
     total = max(len(pedazos) + len(resumenes), 1)
     idf = {c: math.log(1 + total / (1 + sum(c in p["plano"] for p in pedazos + resumenes))) for c in claves}
-    mejores = sorted((p for p in pedazos if _puntaje(p["plano"], claves, idf) > 0),
-                     key=lambda p: -_puntaje(p["plano"], claves, idf))[:MAX_PEDAZOS]
-    mejores_resumenes = sorted((r for r in resumenes if _puntaje(r["plano"], claves, idf) > 0),
-                               key=lambda r: -_puntaje(r["plano"], claves, idf))[:MAX_RESUMENES]
+    for p in pedazos + resumenes:  # el puntaje de cada pedazo se calcula una sola vez
+        p["puntaje"] = _puntaje(p["plano"], claves, idf)
+    mejores = sorted((p for p in pedazos if p["puntaje"] > 0), key=lambda p: -p["puntaje"])[:MAX_PEDAZOS]
+    mejores_resumenes = sorted((r for r in resumenes if r["puntaje"] > 0), key=lambda r: -r["puntaje"])[:MAX_RESUMENES]
 
     partes, fuentes = [], []
     for r in mejores_resumenes:
