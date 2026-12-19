@@ -7,3 +7,5 @@ python-multipart
 sherpa-onnx>=1.10.30
 python-docx
 fpdf2>=2.7
+# Windows: msvcp140.dll y compañía (Visual C++), que ctranslate2 (Whisper) necesita y Windows no siempre trae
+msvc-runtime; sys_platform == "win32"

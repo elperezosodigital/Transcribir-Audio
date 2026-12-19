@@ -53,6 +53,7 @@ En PowerShell:
 
 ```powershell
 winget install Python.Python.3.12
+winget install Microsoft.VCRedist.2015+.x64
 winget install Gyan.FFmpeg
 winget install OpenJS.NodeJS.LTS
 winget install Ollama.Ollama

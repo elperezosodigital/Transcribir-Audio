@@ -196,3 +196,19 @@ def test_mensaje_de_seguimiento_y_subida_con_marcas(cliente):
     assert d["marcas"] == [{"seg": 12.3, "nota": "medida"}] and d["notas"] == "Traer cinta"
     r = cliente.post("/api/reuniones", files={"archivo": ("otra.m4a", b"audio", "audio/mp4")}, data={"marcas": "no es json"})
     assert r.status_code == 201
+
+
+def test_error_de_dll_se_explica_y_se_reintenta(cliente, monkeypatch):
+    """Si a Windows le falta msvcp140.dll, Whisper no carga: el error se explica y al arrancar se vuelve a intentar."""
+    id_ = db.crear(cliente.usuario_id, "subida", f"prueba:{os.urandom(6).hex()}", "dll", "2026-12-16T20:30:00+00:00",
+                   130, None)
+    db.actualizar(id_, archivo_audio="no-existe.m4a")
+
+    def falla(*a, **k):
+        raise FileNotFoundError("Could not find module 'C:\\x\\ctranslate2\\ctranslate2.dll' (or one of its dependencies).")
+
+    monkeypatch.setattr(procesar, "transcribir", falla)
+    procesar.procesar(next(f for f in db.pendientes() if f["id"] == id_))
+    d = cliente.get(f"/api/reuniones/{id_}").json()
+    assert d["estado"] == "error" and "Visual C++" in d["error"]
+    assert id_ in [f["id"] for f in db.con_error_de_dll()]
