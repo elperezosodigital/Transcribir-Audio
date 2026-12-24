@@ -117,10 +117,8 @@ struct InicioSesionView: View {
                 Text("Hola, \(sesion.nombre). Tu contraseña la puso el administrador: elegí una propia para seguir.")
             }
             Section("Contraseña nueva") {
-                SecureField("Mínimo 8 caracteres", text: $nueva)
-                    .textContentType(.newPassword)
-                SecureField("Repetila", text: $repetida)
-                    .textContentType(.newPassword)
+                CampoContrasena(titulo: "Mínimo 8 caracteres", texto: $nueva, tipo: .newPassword)
+                CampoContrasena(titulo: "Repetila", texto: $repetida, tipo: .newPassword)
             }
             Section {
                 Button {
@@ -161,8 +159,7 @@ struct InicioSesionView: View {
                     .textContentType(.username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("Contraseña", text: $contrasena)
-                    .textContentType(.password)
+                CampoContrasena(titulo: "Contraseña", texto: $contrasena)
             }
 
             Section {
@@ -290,8 +287,8 @@ struct CuentaView: View {
             }
 
             Section {
-                SecureField("Contraseña actual", text: $actual)
-                SecureField("Contraseña nueva (mínimo 8)", text: $nueva)
+                CampoContrasena(titulo: "Contraseña actual", texto: $actual)
+                CampoContrasena(titulo: "Contraseña nueva (mínimo 8)", texto: $nueva, tipo: .newPassword)
                 Button("Cambiar contraseña") { Task { await cambiar() } }
                     .disabled(actual.isEmpty || nueva.count < 8)
                 if let mensaje { Text(mensaje).font(.footnote) }
