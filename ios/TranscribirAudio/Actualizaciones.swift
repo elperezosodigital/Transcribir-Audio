@@ -22,12 +22,6 @@ struct VersionServidor: Decodable {
         case appVersion = "app_version"
         case appBuild = "app_build"
     }
-
-    /// Hay una versión de la app más nueva que la instalada en este iPhone.
-    var hayAppNueva: Bool {
-        guard let appBuild else { return false }
-        return appBuild > VersionApp.build
-    }
 }
 
 enum VersionApp {
@@ -56,24 +50,7 @@ extension API {
     }
 }
 
-/// Aviso arriba de la lista cuando hay una versión nueva de la app.
-struct AvisoAppNueva: View {
-    let version: VersionServidor
-
-    var body: some View {
-        HStack {
-            Label("Hay una versión nueva de la app (\(version.appVersion ?? "") - \(version.appBuild ?? 0))",
-                  systemImage: "arrow.down.app")
-                .font(.footnote)
-            Spacer()
-            Button("Actualizar") { VersionApp.abrirTestFlight() }
-                .buttonStyle(.borderedProminent)
-                .font(.footnote)
-        }
-    }
-}
-
-/// Sección de Ajustes: versión de la app y del server, y botones para actualizar.
+/// Ajustes: versión de la app (se actualiza desde TestFlight) y del server (se actualiza solo desde GitHub).
 struct SeccionVersion: View {
     @Environment(Ajustes.self) private var ajustes
     @State private var version: VersionServidor?
@@ -82,37 +59,43 @@ struct SeccionVersion: View {
 
     var body: some View {
         Section {
-            LabeledContent("App", value: VersionApp.texto)
+            LabeledContent("Versión instalada", value: VersionApp.texto)
+            Button {
+                VersionApp.abrirTestFlight()
+            } label: {
+                Label("Abrir TestFlight", systemImage: "arrow.up.forward.app")
+            }
+        } header: {
+            Text("App del iPhone")
+        } footer: {
+            Text("La app se actualiza desde TestFlight, no desde acá. En TestFlight, entrá a Transcribir Perezoso y prendé Actualizaciones automáticas para que se instale sola cada versión nueva.")
+        }
+
+        Section {
             if let v = version {
-                LabeledContent("Server", value: [v.commit ?? "", Formato.fechaLegible(v.fecha)].filter { !$0.isEmpty }.joined(separator: " · "))
+                LabeledContent("Versión", value: [v.commit ?? "", Formato.fechaLegible(v.fecha)].filter { !$0.isEmpty }.joined(separator: " · "))
                 if v.actualizaSolo == true {
                     LabeledContent("Buscó cambios", value: v.ultimaRevision.map { Formato.fechaLegible($0) } ?? "Todavía no")
                 }
                 if let e = v.ultimoError { Text(e).font(.footnote).foregroundStyle(.orange) }
             }
             Button {
-                VersionApp.abrirTestFlight()
-            } label: {
-                Label(version?.hayAppNueva == true ? "Instalar la versión nueva de la app" : "Buscar actualización de la app",
-                      systemImage: "arrow.down.app")
-            }
-            Button {
                 Task { await actualizarServer() }
             } label: {
                 HStack {
-                    Label("Actualizar el server ahora", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Buscar cambios del server ahora", systemImage: "arrow.triangle.2.circlepath")
                     if pidiendo { Spacer(); ProgressView() }
                 }
             }
             .disabled(pidiendo)
             if let mensaje { Text(mensaje).font(.footnote) }
         } header: {
-            Text("Versión")
+            Text("Server")
         } footer: {
             if version?.actualizaSolo == true {
-                Text("El server busca cambios en GitHub cada \(Int(version?.minutosActualizar ?? 5)) minutos y se actualiza solo cuando no está transcribiendo. La app se actualiza desde TestFlight.")
+                Text("Esto actualiza el programa del server, no la app. Igual lo hace solo cada \(Int(version?.minutosActualizar ?? 5)) minutos, cuando no está transcribiendo.")
             } else {
-                Text("La app se actualiza desde TestFlight.")
+                Text("Esto actualiza el programa del server, no la app.")
             }
         }
         .task { await cargar() }

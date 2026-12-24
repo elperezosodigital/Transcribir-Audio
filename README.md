@@ -157,7 +157,7 @@ Se actualiza solo. `iniciar.bat` arranca el **vigilante** (`python -m servidor.v
   `requirements.txt` y reinicia el server;
 - si el server se cae, lo vuelve a levantar.
 
-Desde la app: Cuenta > Versión > **Actualizar el server ahora** lo hace sin esperar los 5 minutos.
+Desde la app: Cuenta > Server > **Buscar cambios del server ahora** lo hace sin esperar los 5 minutos.
 El registro queda en `datos\actualizaciones.log`. Se ajusta en el `.env` con `MINUTOS_ACTUALIZAR` y
 `ACTUALIZAR_SOLO=no` para apagarlo.
 
@@ -181,9 +181,9 @@ Desde ahí no hace falta tocar nada más.
 ## App de iPhone: versión nueva
 
 La app se instala y se actualiza desde TestFlight. En TestFlight, entrá a la app y prendé
-**Actualizaciones automáticas**: se instala sola cuando hay versión nueva. Además, cuando el server tiene una
-versión más nueva de la app que la instalada, arriba de la lista aparece **Hay una versión nueva** con un botón
-que abre TestFlight (puede tardar unos minutos en aparecer ahí después del aviso).
+**Actualizaciones automáticas**: se instala sola cuando hay versión nueva. En la app, Cuenta > App del iPhone
+muestra la versión instalada y un botón que abre TestFlight. El botón de la sección Server actualiza solo el
+programa del server, no la app.
 
 ## Velocidad esperada (sin tarjeta de video)
 
