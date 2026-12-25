@@ -248,7 +248,10 @@ struct DetalleView: View {
         }
         .listStyle(.plain)
         .overlay {
-            if visibles.isEmpty && !buscarEnTexto.isEmpty { ContentUnavailableView.search(text: buscarEnTexto) }
+            if visibles.isEmpty && !buscarEnTexto.isEmpty {
+                ContentUnavailableView("Sin resultados", systemImage: "magnifyingglass",
+                                       description: Text("No encontré \"\(buscarEnTexto)\" en esta lista."))
+            }
         }
         .safeAreaInset(edge: .top) {
             VStack(spacing: 4) {
