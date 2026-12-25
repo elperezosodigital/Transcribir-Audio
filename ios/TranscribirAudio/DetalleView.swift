@@ -247,6 +247,9 @@ struct DetalleView: View {
             }
         }
         .listStyle(.plain)
+        .overlay {
+            if visibles.isEmpty && !buscarEnTexto.isEmpty { ContentUnavailableView.search(text: buscarEnTexto) }
+        }
         .safeAreaInset(edge: .top) {
             VStack(spacing: 4) {
                 Toggle(isOn: $sinMuletillas) { Label("Sin muletillas", systemImage: "text.badge.minus").font(.footnote) }
@@ -270,7 +273,9 @@ struct DetalleView: View {
         var t = AttributedString(texto)
         var desde = t.startIndex
         for m in suyos {
-            guard let r = t[desde...].range(of: m.texto) else { continue }
+            // "Sin muletillas" puede haber cambiado también el monto ("two two hundred dollars")
+            guard let r = t[desde...].range(of: m.texto)
+                ?? t[desde...].range(of: Formato.sinMuletillas(m.texto)) else { continue }
             t[r].backgroundColor = .yellow.opacity(0.35)
             t[r].inlinePresentationIntent = .stronglyEmphasized
             desde = r.upperBound
