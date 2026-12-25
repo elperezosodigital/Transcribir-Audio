@@ -1,4 +1,5 @@
 """Motor de transcripción con Whisper (faster-whisper). Corre en CPU o en tarjeta NVIDIA si hay."""
+import gc
 import logging
 import subprocess
 import threading
@@ -36,6 +37,15 @@ def modelo():
                 cpu_threads=config.HILOS,  # sin esto usa 4 núcleos aunque la máquina tenga más
             )
         return _modelo
+
+
+def liberar() -> None:
+    """Suelta el modelo de Whisper. medium y large-v3 ocupan varios GB, y el resumen con Ollama necesita esa
+    memoria enseguida; volver a cargarlo para la próxima grabación tarda segundos."""
+    global _modelo
+    with _lock:
+        _modelo = None
+    gc.collect()
 
 
 def _filtros() -> list[str]:

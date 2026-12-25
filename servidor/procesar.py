@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from . import config, db, extraer, hablantes as voces, plaud, preguntar_todo, resumen, vocabulario
-from .transcribir import transcribir
+from .transcribir import liberar, transcribir
 
 log = logging.getLogger("procesar")
 
@@ -155,7 +155,11 @@ def procesar(fila) -> None:
         inicio = time.time()
         idioma_fijo, palabras, reemplazos = ajustes_de_transcripcion(fila)
         huellas: dict = {}
-        segmentos, idioma, duracion = transcribir(Path(audio), fila["personas"], idioma_fijo, palabras, huellas)
+        resumen.liberar()  # que Whisper y el modelo del resumen no ocupen la memoria a la vez
+        try:
+            segmentos, idioma, duracion = transcribir(Path(audio), fila["personas"], idioma_fijo, palabras, huellas)
+        finally:
+            liberar()
         segmentos, _ = vocabulario.corregir_segmentos(segmentos, reemplazos)
         # Las voces que ya conoce (porque les pusiste nombre antes) salen con su nombre
         nombres = voces.reconocer(huellas, db.voces_conocidas(fila["usuario_id"]), config.UMBRAL_VOZ) if huellas else {}
