@@ -33,6 +33,11 @@ struct DetalleView: View {
     /// Lo último que mandó el server de esta reunión: si llega igual, no se vuelve a armar la pantalla
     @State private var ultimosDatos: Data?
     @State private var clientesCargados = false
+    /// Los montos de plata que se dijeron: [posición de la frase: sus montos]
+    @State private var montos: [Int: [Monto]] = [:]
+    @State private var soloPrecios = false
+    /// El precio que se está escuchando
+    @State private var montoSonando: Monto?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -207,39 +212,87 @@ struct DetalleView: View {
 
     @ViewBuilder
     private func transcripcion(_ r: Reunion) -> some View {
-        let segmentos = buscarEnTexto.isEmpty ? r.segmentos
-            : r.segmentos.filter { $0.texto.localizedCaseInsensitiveContains(buscarEnTexto) }
+        let filtrarPrecios = soloPrecios && !montos.isEmpty
+        let visibles = r.segmentos.indices.filter { i in
+            (!filtrarPrecios || montos[i] != nil)
+                && (buscarEnTexto.isEmpty || r.segmentos[i].texto.localizedCaseInsensitiveContains(buscarEnTexto))
+        }
         // se calcula una vez por dibujo (antes se recorría toda la transcripción por cada renglón)
         let sonando = reproductor.inicioSonando
-        List(Array(segmentos.enumerated()), id: \.offset) { i, s in
-            Button {
-                Task { await reproducir(desde: s.inicio) }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    // El nombre aparece cuando cambia quién habla
-                    if let h = s.hablante, i == 0 || segmentos[i - 1].hablante != h {
-                        Text(r.nombre(de: h))
-                            .font(.caption.bold())
-                            .foregroundStyle(ColoresHablantes.color(h))
-                            .onTapGesture { mostrarHablantes = true }
-                    }
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(Formato.marca(s.inicio))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(sonando == s.inicio ? Color.accentColor : .secondary)
-                        Text(sinMuletillas ? Formato.sinMuletillas(s.texto) : s.texto).foregroundStyle(.primary)
+        List(Array(visibles.enumerated()), id: \.element) { fila, i in
+            let s = r.segmentos[i]
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    Task { await reproducir(desde: s.inicio) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        // El nombre aparece cuando cambia quién habla
+                        if let h = s.hablante, fila == 0 || r.segmentos[visibles[fila - 1]].hablante != h {
+                            Text(r.nombre(de: h))
+                                .font(.caption.bold())
+                                .foregroundStyle(ColoresHablantes.color(h))
+                                .onTapGesture { mostrarHablantes = true }
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(Formato.marca(s.inicio))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(sonando == s.inicio ? Color.accentColor : .secondary)
+                            textoConPrecios(sinMuletillas ? Formato.sinMuletillas(s.texto) : s.texto, montos[i] ?? [])
+                                .foregroundStyle(.primary)
+                        }
                     }
                 }
+                .buttonStyle(.plain)
+                if let suyos = montos[i], r.tieneAudio { botonesDePrecio(suyos) }
             }
-            .buttonStyle(.plain)
         }
         .listStyle(.plain)
         .safeAreaInset(edge: .top) {
-            Toggle(isOn: $sinMuletillas) { Label("Sin muletillas", systemImage: "text.badge.minus").font(.footnote) }
-                .padding(.horizontal)
-                .padding(.vertical, 4)
+            VStack(spacing: 4) {
+                Toggle(isOn: $sinMuletillas) { Label("Sin muletillas", systemImage: "text.badge.minus").font(.footnote) }
+                if !montos.isEmpty {
+                    Toggle(isOn: $soloPrecios) {
+                        Label("Solo los precios (\(montos.values.reduce(0) { $0 + $1.count }))", systemImage: "dollarsign.circle")
+                            .font(.footnote)
+                    }
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 4)
+            .background(.bar)
         }
         .searchable(text: $buscarEnTexto, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Buscar en la transcripción")
+    }
+
+    /// La frase con sus montos resaltados
+    private func textoConPrecios(_ texto: String, _ suyos: [Monto]) -> Text {
+        guard !suyos.isEmpty else { return Text(texto) }
+        var t = AttributedString(texto)
+        var desde = t.startIndex
+        for m in suyos {
+            guard let r = t[desde...].range(of: m.texto) else { continue }
+            t[r].backgroundColor = .yellow.opacity(0.35)
+            t[r].inlinePresentationIntent = .stronglyEmphasized
+            desde = r.upperBound
+        }
+        return Text(t)
+    }
+
+    /// Un botón por monto: suena solo el pedacito donde se dice. Tocarlo de nuevo lo frena.
+    private func botonesDePrecio(_ suyos: [Monto]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(suyos) { m in
+                    let suena = montoSonando == m && reproductor.finTramo != nil && reproductor.reproduciendo
+                    Button { Task { await escuchar(m, suena: suena) } } label: {
+                        Label(m.texto, systemImage: suena ? "stop.fill" : "play.fill").font(.footnote)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                    .accessibilityLabel(suena ? "Frenar" : "Escuchar \(m.texto)")
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -330,10 +383,13 @@ struct DetalleView: View {
             async let textoNuevo = api.textoCompleto(id)
             let datos = try await datosNuevos
             if datos != ultimosDatos || reunion == nil {
-                let nueva = try await Task.detached(priority: .userInitiated) {
-                    try JSONDecoder().decode(Reunion.self, from: datos)  // fuera del hilo de la pantalla
+                let (nueva, precios) = try await Task.detached(priority: .userInitiated) {
+                    // fuera del hilo de la pantalla
+                    let r = try JSONDecoder().decode(Reunion.self, from: datos)
+                    return (r, Montos.buscar(en: r.segmentos))
                 }.value
                 reunion = nueva
+                montos = precios
                 ultimosDatos = datos
                 reproductor.tramos = nueva.segmentos.map { ($0.inicio, $0.fin) }
             }
@@ -355,8 +411,22 @@ struct DetalleView: View {
     }
 
     private func reproducir(desde segundos: Double) async {
+        guard await prepararAudio() else { return }
+        reproductor.ir(a: segundos)
+        reproductor.reproducir()
+    }
+
+    private func escuchar(_ m: Monto, suena: Bool) async {
+        if suena { return reproductor.pausar() }
+        montoSonando = m
+        guard await prepararAudio(), montoSonando == m else { return }
+        reproductor.reproducirTramo(desde: m.desde, hasta: m.hasta)
+    }
+
+    /// Baja el audio la primera vez. Devuelve si ya se puede escuchar.
+    private func prepararAudio() async -> Bool {
         if !reproductor.listo {
-            guard reunion?.tieneAudio == true else { return }
+            guard reunion?.tieneAudio == true else { return false }
             bajandoAudio = true
             defer { bajandoAudio = false }
             do {
@@ -364,11 +434,10 @@ struct DetalleView: View {
                 try reproductor.cargar(archivo)
             } catch {
                 self.error = "No se pudo reproducir: \(error.localizedDescription)"
-                return
+                return false
             }
         }
-        reproductor.ir(a: segundos)
-        reproductor.reproducir()
+        return true
     }
 
     private func corregir(recordar: Bool) async {

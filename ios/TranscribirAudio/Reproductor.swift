@@ -24,6 +24,9 @@ final class Reproductor {
     /// la transcripción se redibuja ahí, y no dos veces por segundo.
     private(set) var inicioSonando: Double?
 
+    /// Si se está escuchando solo un pedacito (un precio), el segundo donde se frena solo
+    private(set) var finTramo: Double?
+
     /// Cuántas frases empiezan antes o justo en el segundo t (búsqueda por mitades: no recorre toda la lista).
     private func frasesHasta(_ t: Double) -> Int {
         var bajo = 0, alto = tramos.count
@@ -44,7 +47,8 @@ final class Reproductor {
     }
 
     private func saltarSilencioSiHace() {
-        guard saltarSilencios, let j = jugador, j.isPlaying, !tramos.isEmpty else { return }
+        // en un pedacito no se salta nada: se pasaría de largo lo que se quiere confirmar
+        guard saltarSilencios, finTramo == nil, let j = jugador, j.isPlaying, !tramos.isEmpty else { return }
         let t = j.currentTime
         let n = frasesHasta(t + 0.3)
         // las frases pueden pisarse un poco: se miran las últimas que ya empezaron
@@ -81,9 +85,15 @@ final class Reproductor {
             guard let self, let j = self.jugador else { return }
             self.saltarSilencioSiHace()
             self.tiempo = j.currentTime
+            if let fin = self.finTramo, j.currentTime >= fin {
+                self.finTramo = nil
+                self.pausar()
+                return
+            }
             if !j.isPlaying {
                 // terminó o lo cortó una llamada: se apaga el reloj para no gastar batería sin sonar nada
                 self.reproduciendo = false
+                self.finTramo = nil
                 self.reloj?.invalidate()
                 self.reloj = nil
             }
@@ -111,7 +121,15 @@ final class Reproductor {
         actualizarFraseSonando()
     }
 
+    /// Suena solo de `desde` a `hasta` y se frena. Moverse por la barra vuelve a la reproducción normal.
+    func reproducirTramo(desde: Double, hasta: Double) {
+        ir(a: desde)
+        finTramo = hasta
+        reproducir()
+    }
+
     func ir(a segundos: Double) {
+        finTramo = nil
         jugador?.currentTime = max(0, min(segundos, duracion))
         tiempo = jugador?.currentTime ?? 0
         actualizarFraseSonando()

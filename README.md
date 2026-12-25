@@ -44,6 +44,9 @@ celular (subida desde la app o carpeta sincronizada)
 - En el iPhone: graba con la **pantalla bloqueada**, se abre desde **Siri, Atajos o el botón de acción**
   ("Grabar reunión"), recibe audios de **WhatsApp** con Compartir, guarda lo grabado **sin conexión** y lo
   manda después, salta silencios, muestra el texto **sin muletillas** y tiene **estadísticas** de quién habló cuánto.
+- **Precios para confirmar**: en la pestaña Texto, la app resalta cada monto que se dijo y le pone un botón que hace sonar
+  solo ese pedacito del audio. "Solo los precios" deja a la vista nada más que esas frases. Si Whisper no escribió un
+  número, no lo puede marcar. Pruebas: `pruebas/montos/main.swift`.
 - Sirve todo por una API con clave para la app de iPhone, que además puede subir notas de voz.
 - Si se apaga a mitad de algo, al volver retoma lo pendiente.
 
