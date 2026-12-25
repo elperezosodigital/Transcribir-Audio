@@ -229,7 +229,7 @@ Pruebas del server (no necesitan Ollama ni Whisper): `pip install pytest` y `pyt
 ## Quién habla
 
 La separación de voces es automática (sherpa-onnx, corre en el procesador, sin cuentas ni pagos). La
-primera vez baja unos 45 MB de modelos de GitHub a `datos\modelos`. Si en una reunión juntó dos voces
+primera vez baja unos 75 MB de modelos de GitHub a `datos\modelos`. Si en una reunión juntó dos voces
 o separó de más, en la app andá a **Nombres de las personas** y elegí **Volver a separar las voces**
 indicando cuántas personas hablan. Para apagarla: `HABLANTES_ACTIVO=no` en el `.env`.
 

@@ -1,7 +1,11 @@
 """Separar quién habla (diarización) con sherpa-onnx: corre en CPU, sin GPU ni cuentas.
 
-La primera vez baja dos modelos chicos (unos 45 MB) de las publicaciones oficiales de sherpa-onnx
+La primera vez baja tres modelos chicos (unos 75 MB) de las publicaciones oficiales de sherpa-onnx
 en GitHub y los guarda en datos/modelos.
+
+Cómo funciona: sherpa-onnx corta el audio en turnos, pero para decidir de quién es cada uno compara los
+pedacitos más distintos entre sí, y en una reunión de una hora eso daba entre 66 y 125 "personas" donde había
+2 a 5. Por eso acá solo se usan sus cortes: la voz de cada turno se compara con las demás y se agrupan de nuevo.
 """
 import logging
 import tarfile
@@ -20,6 +24,16 @@ _SEGMENTACION = "sherpa-onnx-pyannote-segmentation-3-0"
 _URL_SEGMENTACION = f"{_BASE}/speaker-segmentation-models/{_SEGMENTACION}.tar.bz2"
 _EMBEDDING = "nemo_en_titanet_small.onnx"  # entrenado en inglés, que es el idioma de las reuniones
 _URL_EMBEDDING = f"{_BASE}/speaker-recongition-models/{_EMBEDDING}"
+# Para agrupar los turnos por persona: en las reuniones de prueba distinguió mejor las voces que titanet.
+# Las huellas guardadas de las voces conocidas siguen siendo de titanet; no se pueden mezclar.
+_AGRUPAR = "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
+_URL_AGRUPAR = f"{_BASE}/speaker-recongition-models/{_AGRUPAR}"
+
+UMBRAL_CORTES = 0.7  # para el primer corte de sherpa-onnx; cuántas personas hay lo decide agrupar()
+MAX_PERSONAS = 8  # hasta cuántas personas adivina solo; a mano se puede pedir más
+TURNO_CLARO = 1.5  # segundos: con menos voz que esto un turno no sirve para descubrir personas
+MINIMO_POR_VOZ = 20  # segundos: un grupo con menos voz en toda la reunión es ruido, no una persona
+MAX_TURNOS = 3000  # el cálculo crece con el cuadrado; en grabaciones larguísimas se usan los turnos más largos
 
 _lock = threading.Lock()
 
@@ -51,6 +65,90 @@ def _modelos() -> tuple[Path, Path]:
     return segmentacion, embedding
 
 
+def _modelo_agrupar() -> Path:
+    modelo = config.DATOS / "modelos" / _AGRUPAR
+    if not modelo.exists():
+        _bajar(_URL_AGRUPAR, modelo)
+    return modelo
+
+
+def _normales(m: np.ndarray) -> np.ndarray:
+    return m / np.maximum(np.linalg.norm(m, axis=-1, keepdims=True), 1e-9)
+
+
+def _vectores(audio: np.ndarray, cortes: list[tuple[float, float]]) -> np.ndarray:
+    """La voz de cada turno como un vector de largo 1."""
+    import sherpa_onnx
+
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(_modelo_agrupar()), num_threads=config.HILOS))
+    salida = []
+    for inicio, fin in cortes:
+        fin = min(max(fin, inicio + 0.4), inicio + 20)  # con 20 segundos alcanza
+        stream = extractor.create_stream()
+        stream.accept_waveform(sample_rate=16000, waveform=audio[int(inicio * 16000):int(fin * 16000)])
+        stream.input_finished()
+        salida.append(extractor.compute(stream))
+    return _normales(np.array(salida, dtype=np.float32))
+
+
+def _k_medias(puntos: np.ndarray, k: int) -> np.ndarray:
+    azar = np.random.RandomState(0)  # semilla fija: la misma grabación da siempre lo mismo
+    mejor, mejor_error = np.zeros(len(puntos), int), np.inf
+    for _ in range(10):
+        centros = [puntos[azar.randint(len(puntos))]]
+        for _ in range(k - 1):
+            lejos = np.min([((puntos - c) ** 2).sum(1) for c in centros], axis=0)
+            total = lejos.sum()
+            centros.append(puntos[azar.choice(len(puntos), p=lejos / total) if total > 0 else 0])
+        centros = np.array(centros)
+        for _ in range(50):
+            grupo = ((puntos[:, None] - centros) ** 2).sum(2).argmin(1)
+            centros = np.array([puntos[grupo == i].mean(0) if (grupo == i).any() else centros[i] for i in range(k)])
+        error = ((puntos - centros[grupo]) ** 2).sum()
+        if error < mejor_error:
+            mejor, mejor_error = grupo, error
+    return mejor
+
+
+def agrupar(vectores: np.ndarray, segundos: np.ndarray, personas: int | None = None) -> np.ndarray:
+    """De quién es cada turno: un número de persona por turno.
+
+    Une cada turno con los que más se le parecen y mira en cuántos grupos separados queda esa red (agrupamiento
+    espectral). A diferencia de un umbral fijo, sirve igual con voces muy distintas que con voces parecidas.
+    """
+    n = len(vectores)
+    claros = np.flatnonzero(segundos >= TURNO_CLARO)
+    if len(claros) > MAX_TURNOS:
+        claros = np.sort(claros[np.argsort(-segundos[claros], kind="stable")[:MAX_TURNOS]])
+    if len(claros) < 8:  # muy poco para adivinar; si dijeron cuántas personas son, se usa todo lo que haya
+        if not personas:
+            return np.zeros(n, int)
+        claros = np.arange(n)
+    if personas:
+        personas = min(personas, len(claros))
+    if personas == 1:
+        return np.zeros(n, int)
+
+    x, peso = vectores[claros], segundos[claros]
+    parecido = x @ x.T
+    vecinos = min(len(claros), max(6, len(claros) // 20))
+    corte = np.partition(parecido, -vecinos, axis=1)[:, -vecinos][:, None]
+    red = (parecido >= corte).astype(np.float64)
+    red = (red + red.T) / 2
+    np.fill_diagonal(red, 0)
+    grado = np.maximum(red.sum(1), 1e-9)
+    valores, ejes = np.linalg.eigh(np.eye(len(claros)) - red / np.sqrt(np.outer(grado, grado)))
+    k = personas or int(np.argmax(np.diff(valores[:MAX_PERSONAS + 1]))) + 1
+    grupo = _k_medias(_normales(ejes[:, :k]), k)
+
+    quedan = [g for g in range(k) if (grupo == g).any()]
+    if not personas:
+        quedan = [g for g in quedan if peso[grupo == g].sum() >= MINIMO_POR_VOZ] or quedan
+    centros = _normales(np.array([(x[grupo == g] * peso[grupo == g, None]).sum(0) for g in quedan]))
+    return (vectores @ centros.T).argmax(1)
+
+
 def turnos(audio: np.ndarray, personas: int | None = None) -> list[tuple[float, float, int]]:
     """Devuelve [(inicio, fin, hablante)] con hablantes numerados desde 0 en orden de aparición.
 
@@ -67,7 +165,7 @@ def turnos(audio: np.ndarray, personas: int | None = None) -> list[tuple[float, 
             ),
             embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(embedding), num_threads=config.HILOS),
             clustering=sherpa_onnx.FastClusteringConfig(
-                num_clusters=personas or -1, threshold=config.UMBRAL_HABLANTES,
+                num_clusters=-1, threshold=UMBRAL_CORTES,
             ),
             min_duration_on=0.3,
             min_duration_off=0.5,
@@ -75,13 +173,17 @@ def turnos(audio: np.ndarray, personas: int | None = None) -> list[tuple[float, 
         if not cfg.validate():
             raise RuntimeError("La configuración para separar hablantes no es válida")
         resultado = sherpa_onnx.OfflineSpeakerDiarization(cfg).process(audio).sort_by_start_time()
+        cortes = [(float(r.start), float(r.end)) for r in resultado]
+        if not cortes:
+            return []
+        quienes = agrupar(_vectores(audio, cortes), np.array([fin - inicio for inicio, fin in cortes]), personas)
 
     # Renumera para que la primera voz que aparece sea la 0, la segunda la 1, etc.
     orden: dict[int, int] = {}
     salida = []
-    for r in resultado:
-        orden.setdefault(r.speaker, len(orden))
-        salida.append((float(r.start), float(r.end), orden[r.speaker]))
+    for (inicio, fin), quien in zip(cortes, quienes):
+        orden.setdefault(int(quien), len(orden))
+        salida.append((inicio, fin, orden[int(quien)]))
     return salida
 
 
