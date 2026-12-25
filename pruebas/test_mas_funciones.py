@@ -153,3 +153,25 @@ def test_instrucciones_por_cliente(cliente):
     assert cliente.get(f"/api/clientes/{cid}").json()["instrucciones"] == "Anotá siempre el color de cada material"
     id_ = reunion(cliente, cliente_id=cid)
     assert "Anotá siempre el color" in procesar.apuntes(db.obtener(id_))
+
+
+# ---- Memoria: Whisper y el modelo del resumen no van cargados a la vez -------------------------
+
+@pytest.mark.parametrize("falla", [False, True])
+def test_libera_whisper_antes_del_resumen(cliente, monkeypatch, falla):
+    pasos = []
+
+    def transcribir_de_mentira(*_):
+        pasos.append("transcribir")
+        if falla:
+            raise RuntimeError("audio roto")
+        return SEGMENTOS, "en", 9.0
+
+    monkeypatch.setattr(resumen, "liberar", lambda: pasos.append("soltar resumen"))
+    monkeypatch.setattr(procesar, "transcribir", transcribir_de_mentira)
+    monkeypatch.setattr(procesar, "liberar", lambda: pasos.append("soltar whisper"))
+    monkeypatch.setattr(procesar, "resumir", lambda id_: pasos.append("resumir"))
+    id_ = reunion(cliente, audio=tono(f"memoria_{falla}.wav"), segmentos=None, estado="pendiente")
+    procesar.procesar(db.obtener(id_))
+    assert pasos == ["soltar resumen", "transcribir", "soltar whisper"] + ([] if falla else ["resumir"])
+    assert falla == (db.obtener(id_)["estado"] == "error")

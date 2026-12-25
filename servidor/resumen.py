@@ -194,6 +194,16 @@ def _chat(mensajes: list[dict], como_json: bool = False, esquema: dict | None = 
     return resp.json()["message"]["content"].strip()
 
 
+def liberar() -> None:
+    """Le pide a Ollama que suelte el modelo del resumen (queda cargado media hora) antes de transcribir."""
+    if not config.RESUMEN_ACTIVO:
+        return
+    try:
+        httpx.post(f"{config.OLLAMA_URL}/api/generate", json={"model": config.MODELO_RESUMEN, "keep_alive": 0}, timeout=30)
+    except Exception:  # si Ollama no responde se transcribe igual, solo con menos memoria libre
+        pass
+
+
 def resumir(segmentos: list[dict], plantilla: str | None = None, instrucciones: str | None = None,
             nombres: dict | None = None, apuntes: str = "") -> str:
     """apuntes: notas y momentos marcados por el usuario durante la grabación (van antes de la transcripción)."""
