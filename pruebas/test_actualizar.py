@@ -1,6 +1,8 @@
 """Pruebas de la actualización sola desde GitHub (con un repo git de mentira en una carpeta temporal)."""
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -159,3 +161,25 @@ def test_arranca_ollama_si_no_anda(monkeypatch, tmp_path):
     monkeypatch.setattr(vigilante.subprocess, "Popen", lambda args, **kw: arrancados.append(args))
     vigilante.asegurar_ollama()
     assert arrancados == [[str(falso), "serve"]]
+
+
+def test_el_server_toma_los_cambios_del_env_sin_reiniciar_el_vigilante(tmp_path):
+    """El vigilante lee el .env al arrancar. Si después cambia el .env, el próximo arranque del server usa lo nuevo."""
+    paquete = tmp_path / "servidor"
+    paquete.mkdir()
+    (paquete / "__init__.py").write_text("")
+    for archivo in ("config.py", "vigilante.py"):
+        shutil.copy(Path(vigilante.__file__).parent / archivo, paquete / archivo)
+    (paquete / "app.py").write_text(  # server de mentira: anota el modelo que le tocó
+        "import os\nfrom . import config\n"
+        "print(config.MODELO_WHISPER, os.environ['TRANSCRIBIR_VIGILADO'], flush=True)\n")
+    (tmp_path / ".env").write_text("MODELO_WHISPER=small\nDATOS=datos\n")
+    programa = (
+        "from pathlib import Path\nfrom servidor import vigilante\ns = vigilante.Server()\n"
+        "s.arrancar(); s.proceso.wait(30)\n"
+        "Path('.env').write_text('MODELO_WHISPER=medium\\nDATOS=datos\\n')\n"
+        "s.arrancar(); s.proceso.wait(30)\n")
+    entorno = {k: v for k, v in os.environ.items() if k not in ("MODELO_WHISPER", "DATOS")}
+    r = subprocess.run([sys.executable, "-c", programa], cwd=tmp_path, env=entorno, capture_output=True, text=True,
+                       timeout=60)
+    assert r.stdout.split("\n")[:2] == ["small 1", "medium 1"], r.stderr
