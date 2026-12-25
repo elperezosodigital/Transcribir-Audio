@@ -4,6 +4,10 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 
+# Las variables como estaban antes de leer el .env. El vigilante se las pasa al server, así cada vez que lo arranca
+# el server lee el .env de nuevo; si no, un cambio en el .env no se tomaba hasta reiniciar también el vigilante.
+ENTORNO_ORIGINAL = dict(os.environ)
+
 
 def _cargar_env() -> None:
     archivo = RAIZ / ".env"

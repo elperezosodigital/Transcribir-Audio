@@ -120,7 +120,7 @@ class Server:
         cerrar_server_suelto()
         log.info("Arrancando el server")
         self.proceso = subprocess.Popen([sys.executable, "-m", "servidor.app"], cwd=config.RAIZ,
-                                        env={**os.environ, "TRANSCRIBIR_VIGILADO": "1"})
+                                        env={**config.ENTORNO_ORIGINAL, "TRANSCRIBIR_VIGILADO": "1"})
         self.arranco_en = time.time()
         PID.write_text(str(self.proceso.pid), encoding="utf-8")
 
