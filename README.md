@@ -103,9 +103,11 @@ recién al iniciar sesión), el vigilante lo arranca. No hay ventana: el registr
    y entrá con la misma cuenta en los dos.
 2. En el server, en PowerShell:
    ```powershell
-   tailscale serve --bg 8750
+   tailscale serve --bg --https=8443 http://127.0.0.1:8750
    ```
-   Te muestra una dirección del tipo `https://nombre-del-server.tu-red.ts.net`. Esa es la que va en la app.
+   La dirección para la app es `https://nombre-del-server.tu-red.ts.net:8443` (con el `:8443` al final). Va en la
+   puerta 8443 porque la raíz de la dirección la puede usar otro programa del server (en SERVER-DEMO, Vigilancia).
+   El vigilante deja esta puerta puesta solo si falta (`TAILSCALE_PUERTO=no` en `.env` lo apaga).
 
 Solo los dispositivos de tu red de Tailscale pueden entrar, y además la API pide usuario y contraseña.
 Para el equipo: invitá a cada persona a tu red de Tailscale (o compartile solo el server).

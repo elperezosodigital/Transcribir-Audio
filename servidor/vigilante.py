@@ -218,6 +218,65 @@ def asegurar_ollama() -> None:
                      stderr=subprocess.DEVNULL, **opciones)
 
 
+# Tailscale (27-dic-2026, pedido de Hernán): la raíz de https://<server>.ts.net la usa Vigilancia (cámaras), así que
+# Transcribir va en su propia puerta, la 8443: https://<server>.ts.net:8443. El vigilante la deja puesta sola si falta.
+# Nunca toca la raíz (443) ni otras puertas. TAILSCALE_PUERTO=no la apaga.
+TAILSCALE_PUERTO = os.environ.get("TAILSCALE_PUERTO", "8443").strip()
+
+
+def _ejecutable_tailscale() -> str | None:
+    for ruta in (shutil.which("tailscale"),
+                 Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"):
+        if ruta and Path(ruta).is_file():
+            return str(ruta)
+    return None
+
+
+def tailscale_puerta_lista(estado: dict, puerta: str, puerto_local: int) -> bool:
+    """True si `tailscale serve status --json` ya manda la puerta `puerta` a este server (127.0.0.1:puerto_local)."""
+    for host, web in (estado.get("Web") or {}).items():
+        if not str(host).endswith(":" + puerta):
+            continue
+        for manejador in ((web or {}).get("Handlers") or {}).values():
+            proxy = str((manejador or {}).get("Proxy") or "")
+            if proxy.rstrip("/").endswith(f":{puerto_local}"):
+                return True
+    return False
+
+
+_tailscale_avisado = False
+
+
+def asegurar_tailscale() -> None:
+    """Deja publicada la puerta TAILSCALE_PUERTO de Tailscale hacia la API (solo dentro de la red de Tailscale)."""
+    global _tailscale_avisado
+    if os.name != "nt" or not TAILSCALE_PUERTO.isdigit():
+        return
+    ejecutable = _ejecutable_tailscale()
+    if not ejecutable:
+        return
+    try:
+        r = subprocess.run([ejecutable, "serve", "status", "--json"], capture_output=True, text=True, timeout=30,
+                           encoding="utf-8", errors="replace")
+        estado = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
+        if tailscale_puerta_lista(estado, TAILSCALE_PUERTO, config.PUERTO):
+            guardar_estado(tailscale=f":{TAILSCALE_PUERTO}")
+            return
+        r = subprocess.run([ejecutable, "serve", "--bg", f"--https={TAILSCALE_PUERTO}",
+                            f"http://127.0.0.1:{config.PUERTO}"], capture_output=True, text=True, timeout=60,
+                           encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout).strip()[:300] or "tailscale serve falló")
+        log.info("Tailscale: la app entra ahora por la puerta %s", TAILSCALE_PUERTO)
+        guardar_estado(tailscale=f":{TAILSCALE_PUERTO}")
+        _tailscale_avisado = False
+    except Exception as e:
+        if not _tailscale_avisado:
+            log.warning("No pude dejar la puerta %s de Tailscale: %s", TAILSCALE_PUERTO, e)
+            _tailscale_avisado = True
+        guardar_estado(tailscale=f"error: {e}"[:300])
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -226,6 +285,7 @@ def main() -> None:
     )
     candado = _un_solo_vigilante()  # noqa: F841 (se mantiene abierto mientras corre)
     asegurar_ollama()
+    asegurar_tailscale()
     ultimo_ollama = time.time()
     server = Server()
     server.arrancar()
@@ -238,6 +298,7 @@ def main() -> None:
             if time.time() - ultimo_ollama > 300:
                 ultimo_ollama = time.time()
                 asegurar_ollama()
+                asegurar_tailscale()
             pedido = PEDIDO.exists()
             if pedido:
                 PEDIDO.unlink(missing_ok=True)
