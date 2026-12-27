@@ -144,7 +144,7 @@ struct InicioSesionView: View {
     private var formulario: some View {
         Form {
             Section {
-                TextField("https://mi-server.ts.net", text: $direccion)
+                TextField("https://mi-server.ts.net:8443", text: $direccion)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
