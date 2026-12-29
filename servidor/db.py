@@ -104,6 +104,14 @@ CREATE TABLE IF NOT EXISTS preguntas_generales (
     estado      TEXT NOT NULL DEFAULT 'pendiente',  -- pendiente | pensando | listo | error
     creada_en   TEXT NOT NULL
 );
+-- Qué clases ya se mandaron a la app de estudio (ver enviar.py)
+CREATE TABLE IF NOT EXISTS envios (
+    reunion_id INTEGER PRIMARY KEY REFERENCES reuniones(id) ON DELETE CASCADE,
+    actualizada_en TEXT,                    -- versión de la reunión que ya se mandó
+    huella     TEXT,                        -- hash de lo último que se mandó
+    intentos   INTEGER NOT NULL DEFAULT 0,  -- fallos seguidos
+    proximo    REAL NOT NULL DEFAULT 0      -- no reintentar antes de esta hora (epoch)
+);
 CREATE TABLE IF NOT EXISTS sesiones (
     token_hash TEXT PRIMARY KEY,
     usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
@@ -712,6 +720,29 @@ def borrar_preguntas_generales(usuario_id: int) -> None:
 
 
 # ---- Audios viejos ---------------------------------------------------------------------------
+
+def envios_pendientes(usuario_id: int, ahora: float) -> list[dict]:
+    """Reuniones terminadas de un usuario que la app de estudio todavía no tiene, o que cambiaron desde que se mandaron."""
+    return [dict(f) for f in _leer().execute(
+        "SELECT r.id, e.huella, coalesce(e.intentos, 0) AS intentos FROM reuniones r"
+        " LEFT JOIN envios e ON e.reunion_id = r.id"
+        " WHERE r.usuario_id=? AND r.estado='listo' AND coalesce(r.segmentos, '[]') != '[]'"
+        " AND (e.actualizada_en IS NULL OR e.actualizada_en != r.actualizada_en) AND coalesce(e.proximo, 0) <= ?"
+        " ORDER BY r.id", (usuario_id, ahora))]
+
+
+def envio_hecho(reunion_id: int, actualizada_en: str, huella: str) -> None:
+    with _lock, _con:
+        _con.execute("INSERT INTO envios (reunion_id, actualizada_en, huella) VALUES (?,?,?) ON CONFLICT(reunion_id)"
+                     " DO UPDATE SET actualizada_en=excluded.actualizada_en, huella=excluded.huella, intentos=0, proximo=0",
+                     (reunion_id, actualizada_en, huella))
+
+
+def envio_fallido(reunion_id: int, intentos: int, proximo: float) -> None:
+    with _lock, _con:
+        _con.execute("INSERT INTO envios (reunion_id, intentos, proximo) VALUES (?,?,?) ON CONFLICT(reunion_id)"
+                     " DO UPDATE SET intentos=excluded.intentos, proximo=excluded.proximo", (reunion_id, intentos, proximo))
+
 
 def audios_viejos(dias: int) -> list[dict]:
     """Reuniones terminadas con audio guardado y grabadas hace más de tantos días."""

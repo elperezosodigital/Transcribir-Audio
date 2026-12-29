@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from pydantic import BaseModel
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import (buscar as buscador, config, db, exportar, hablantes, plaud, plaud_conexion, procesar, resumen, vigilante,
+from . import (buscar as buscador, config, db, enviar, exportar, hablantes, plaud, plaud_conexion, procesar, resumen, vigilante,
                vocabulario)
 from .transcribir import como_srt
 
@@ -1100,6 +1100,8 @@ def main() -> None:
                  else "SIN Plaud (se conecta desde la app: Cuenta > Plaud)")
     threading.Thread(target=procesar.ciclo, daemon=True, name="ciclo").start()
     threading.Thread(target=procesar.ciclo_preguntas, daemon=True, name="preguntas").start()
+    if config.ESTUDIO_URL:
+        threading.Thread(target=enviar.ciclo, daemon=True, name="enviar").start()
     uvicorn.run(app, host=config.HOST, port=config.PUERTO, log_level="warning")
 
 

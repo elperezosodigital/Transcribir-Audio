@@ -70,6 +70,11 @@ QUITAR_RUIDO = os.environ.get("QUITAR_RUIDO", "no").lower() in ("si", "sí", "1"
 # Borrar el audio (no el texto) de las reuniones con más de tantos días. 0 = nunca.
 DIAS_GUARDAR_AUDIO = int(os.environ.get("DIAS_GUARDAR_AUDIO", "0"))
 
+# App de estudio: a dónde mandar las clases ya transcritas, con qué clave y de qué usuario. Vacío = no se manda nada.
+ESTUDIO_URL = os.environ.get("ESTUDIO_URL", "").strip()
+ESTUDIO_CLAVE = os.environ.get("ESTUDIO_CLAVE", "").strip()
+ESTUDIO_USUARIO = os.environ.get("ESTUDIO_USUARIO", "").strip()
+
 FOTOS = DATOS / "fotos"
 FOTOS.mkdir(parents=True, exist_ok=True)
 
