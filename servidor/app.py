@@ -30,7 +30,9 @@ from . import (buscar as buscador, config, db, exportar, hablantes, plaud, plaud
 from .transcribir import como_srt
 
 log = logging.getLogger("app")
-app = FastAPI(title="Transcribir Audio", version="1.0")
+# Sin las páginas de documentación (/docs, /redoc, /openapi.json): le mostrarían a cualquiera, sin sesión, todo lo
+# que sabe hacer el server. La lista de funciones está en el README.
+app = FastAPI(title="Transcribir Audio", version="1.0", docs_url=None, redoc_url=None, openapi_url=None)
 
 MAX_CUERPO = 1 << 20  # 1 MB alcanza y sobra para cualquier pedido que no sea subir un archivo
 

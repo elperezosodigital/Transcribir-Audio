@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import threading
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import config
 
@@ -107,7 +107,8 @@ CREATE TABLE IF NOT EXISTS preguntas_generales (
 CREATE TABLE IF NOT EXISTS sesiones (
     token_hash TEXT PRIMARY KEY,
     usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
-    creada_en  TEXT NOT NULL
+    creada_en  TEXT NOT NULL,
+    usada_en   TEXT                         -- último día que se usó (se anota una vez por día); decide cuándo vence
 );
 -- Copia del texto de cada reunión lista para buscar: en minúsculas y sin tildes, una frase por línea.
 -- Así buscar no tiene que abrir y convertir la transcripción entera de todas las reuniones cada vez.
@@ -184,9 +185,12 @@ def conectar() -> sqlite3.Connection:
     # columnas sumadas después en otras tablas
     for tabla, nombre, tipo in (("puntos", "cita", "TEXT"), ("clientes", "instrucciones", "TEXT"),
                                 # 1 = tiene que elegir su contraseña al entrar (se la creó el administrador)
-                                ("usuarios", "cambiar_clave", "INTEGER NOT NULL DEFAULT 0")):
+                                ("usuarios", "cambiar_clave", "INTEGER NOT NULL DEFAULT 0"),
+                                ("sesiones", "usada_en", "TEXT")):
         if nombre not in {f["name"] for f in con.execute(f"PRAGMA table_info({tabla})")}:
             con.execute(f"ALTER TABLE {tabla} ADD COLUMN {nombre} {tipo}")
+    # Las sesiones de antes de que vencieran empiezan a contar hoy: actualizar el server no saca a nadie de la app
+    con.execute("UPDATE sesiones SET usada_en=? WHERE usada_en IS NULL", (_ahora(),))
     con.executescript(INDICES)
     con.commit()
     return con
@@ -790,18 +794,33 @@ def iniciar_sesion(usuario: str, contrasena: str) -> tuple[str, dict] | None:
     if not u or not _verificar(contrasena, u["hash"]):
         return None
     token = secrets.token_urlsafe(32)
+    ahora = _ahora()
     with _lock, _con:
-        _con.execute("INSERT INTO sesiones (token_hash, usuario_id, creada_en) VALUES (?,?,?)",
-                     (hashlib.sha256(token.encode()).hexdigest(), u["id"], _ahora()))
+        _con.execute("DELETE FROM sesiones WHERE usada_en < ?", (_hace(config.DIAS_SESION),))  # las que ya vencieron
+        _con.execute("INSERT INTO sesiones (token_hash, usuario_id, creada_en, usada_en) VALUES (?,?,?,?)",
+                     (hashlib.sha256(token.encode()).hexdigest(), u["id"], ahora, ahora))
     return token, u
 
 
+def _hace(dias: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=dias)).isoformat(timespec="seconds")
+
+
 def usuario_por_token(token: str) -> dict | None:
+    """El dueño de la sesión, o None si no existe o venció (config.DIAS_SESION días sin usarse)."""
+    huella = hashlib.sha256(token.encode()).hexdigest()
     f = _leer().execute(
-        "SELECT u.id, u.usuario, u.nombre, u.es_admin, u.cambiar_clave FROM sesiones s JOIN usuarios u ON u.id = s.usuario_id"
-        " WHERE s.token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),)
+        "SELECT u.id, u.usuario, u.nombre, u.es_admin, u.cambiar_clave, s.usada_en FROM sesiones s"
+        " JOIN usuarios u ON u.id = s.usuario_id WHERE s.token_hash=? AND s.usada_en >= ?",
+        (huella, _hace(config.DIAS_SESION))
     ).fetchone()
-    return dict(f) if f else None
+    if not f:
+        return None
+    usuario = dict(f)
+    if usuario.pop("usada_en") < _hace(1):  # una escritura por día alcanza; no una por pedido
+        with _lock, _con:
+            _con.execute("UPDATE sesiones SET usada_en=? WHERE token_hash=?", (_ahora(), huella))
+    return usuario
 
 
 def cerrar_sesion(token: str) -> None:
