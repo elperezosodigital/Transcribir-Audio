@@ -7,6 +7,9 @@ options:
   bundleIdPrefix: com.elperezosodigital
   deploymentTarget:
     iOS: "17.0"
+configFiles:
+  Debug: Base.xcconfig
+  Release: Base.xcconfig
 targets:
   TranscribirAudio:
     type: application
@@ -16,6 +19,10 @@ targets:
     info:
       path: Info.plist
       properties:
+        # Dirección y clave del server (Base.xcconfig y Claves.xcconfig)
+        TranscribirServerHost: $(TRANSCRIBIR_SERVER_HOST)
+        TranscribirCFId: $(TRANSCRIBIR_CF_ID)
+        TranscribirCFSecreto: $(TRANSCRIBIR_CF_SECRETO)
         # Seguir grabando con la pantalla bloqueada
         UIBackgroundModes: [audio]
         # Aparecer en "Compartir" / "Abrir con" para audios de WhatsApp, Mail, Notas de voz y Archivos
@@ -41,8 +48,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.elperezosodigital.transcribiraudio
-        MARKETING_VERSION: "1.10"
-        CURRENT_PROJECT_VERSION: "11"
+        MARKETING_VERSION: "1.11"
+        CURRENT_PROJECT_VERSION: "12"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Transcribir

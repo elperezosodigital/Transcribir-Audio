@@ -97,20 +97,15 @@ inicie sesión en Windows, y lo vuelve a levantar si se cierra. Si Ollama no est
 recién al iniciar sesión), el vigilante lo arranca. No hay ventana: el registro queda en `datos\servidor.log` y
 `datos\actualizaciones.log`. Para ver si está andando: `Get-ScheduledTask "Transcribir Audio"` (State: Running).
 
-## Acceso desde el iPhone (Tailscale, gratis)
+## Acceso desde el iPhone (túnel de Cloudflare)
 
-1. Instalá Tailscale en el server (`winget install Tailscale.Tailscale`) y en el iPhone (App Store),
-   y entrá con la misma cuenta en los dos.
-2. En el server, en PowerShell:
-   ```powershell
-   tailscale serve --bg --https=8443 http://127.0.0.1:8750
-   ```
-   La dirección para la app es `https://nombre-del-server.tu-red.ts.net:8443` (con el `:8443` al final). Va en la
-   puerta 8443 porque la raíz de la dirección la puede usar otro programa del server (en SERVER-DEMO, Vigilancia).
-   El vigilante deja esta puerta puesta solo si falta (`TAILSCALE_PUERTO=no` en `.env` lo apaga).
+La app entra por `https://transcribir.jessishoppingcr.com`, sin instalar nada más en el teléfono. Un túnel de
+Cloudflare (`cloudflared`, corriendo en el server) lleva esa dirección a `http://127.0.0.1:8750`, así que no hay
+que abrir puertos. Delante está Cloudflare Access, que solo deja pasar los pedidos con una clave de servicio; la app
+la lleva incorporada (ver el [README de la app](ios/README.md)). Además, la API pide usuario y contraseña.
 
-Solo los dispositivos de tu red de Tailscale pueden entrar, y además la API pide usuario y contraseña.
-Para el equipo: invitá a cada persona a tu red de Tailscale (o compartile solo el server).
+Cloudflare no acepta pedidos de más de 100 MB: la app sube los audios en pedazos (`/api/subidas`), y si se corta la
+conexión sigue desde donde quedó.
 
 ## App de iPhone
 

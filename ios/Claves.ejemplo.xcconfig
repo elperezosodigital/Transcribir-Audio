@@ -1,0 +1,3 @@
+// Copiá este archivo como Claves.xcconfig (git lo ignora) y pegá cada valor después del =, sin comillas.
+TRANSCRIBIR_CF_ID =
+TRANSCRIBIR_CF_SECRETO =

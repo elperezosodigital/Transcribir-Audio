@@ -43,7 +43,11 @@ Después, en Signing & Capabilities elegí tu equipo de Apple Developer y corré
 Cada persona del equipo entra con su usuario y contraseña (los crea el administrador en el server,
 ver el README principal). En la app, tocá el ícono de la persona y poné:
 
-- **Server**: la dirección HTTPS que te da Tailscale para el server.
 - **Usuario** y **contraseña**.
+
+La dirección del server ya viene en la app (`TRANSCRIBIR_SERVER_HOST` en `Base.xcconfig`; vacía, la app la pide).
+Está detrás de Cloudflare Access: antes de compilar, copiá `Claves.ejemplo.xcconfig` como `Claves.xcconfig` y pegá
+la clave de servicio. Git ignora ese archivo: no lo subás. Sin él la app compila, pero avisa que falta la clave.
+La clave queda dentro de la app compilada: es una traba más, y lo que protege los datos es el usuario y la contraseña.
 
 Cada uno ve solo sus reuniones. Desde la misma pantalla se cambia la contraseña o se cierra sesión.

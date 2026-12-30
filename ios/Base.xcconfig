@@ -1,0 +1,8 @@
+// Dirección del server, sin https:// (la app lo agrega). Vacía = la app pide la dirección al iniciar sesión.
+TRANSCRIBIR_SERVER_HOST = transcribir.jessishoppingcr.com
+
+// Clave de servicio de Cloudflare Access. Los valores van en Claves.xcconfig, que git ignora.
+// Sin ese archivo la app compila igual y avisa que falta la clave.
+TRANSCRIBIR_CF_ID =
+TRANSCRIBIR_CF_SECRETO =
+#include? "Claves.xcconfig"

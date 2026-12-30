@@ -14,6 +14,8 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from urllib.parse import quote
@@ -35,6 +37,7 @@ log = logging.getLogger("app")
 app = FastAPI(title="Transcribir Audio", version="1.0", docs_url=None, redoc_url=None, openapi_url=None)
 
 MAX_CUERPO = 1 << 20  # 1 MB alcanza y sobra para cualquier pedido que no sea subir un archivo
+MAX_PEDAZO = 32 << 20  # cada pedazo de una subida (la app los manda de 16 MB; Cloudflare no deja pasar de 100 MB)
 
 
 class LimiteDeTamano:
@@ -48,7 +51,10 @@ class LimiteDeTamano:
             return await self.app(scope, receive, send)
         cabeceras = dict(scope["headers"])
         es_archivo = cabeceras.get(b"content-type", b"").startswith(b"multipart/form-data")
-        tope = (config.MAX_SUBIDA_MB << 20) + MAX_CUERPO if es_archivo else MAX_CUERPO
+        if scope["method"] == "PUT" and scope["path"].startswith("/api/subidas/"):
+            tope = MAX_PEDAZO
+        else:
+            tope = (config.MAX_SUBIDA_MB << 20) + MAX_CUERPO if es_archivo else MAX_CUERPO
         try:
             declarado = int(cabeceras.get(b"content-length", b"0"))
         except ValueError:
@@ -560,22 +566,34 @@ def subir(usuario: Usuario, archivo: UploadFile = File(...), titulo: str | None 
           marcas: str | None = Form(None), notas: str | None = Form(None), cliente: int | None = Form(None)):
     """Para mandar desde el iPhone una nota de voz o un audio del celular.
     marcas: JSON con los momentos marcados al grabar, [{"seg": 125, "nota": "medida de la cocina"}]."""
-    nombre = Path(archivo.filename or "audio").name
-    extension = Path(nombre).suffix.lower()
-    if extension not in procesar.EXTENSIONES:
-        raise HTTPException(400, f"Formato no soportado: {extension or 'sin extensión'}")
-    limpio = re.sub(r"[^\w.-]", "_", Path(nombre).stem)[:60]
+    nombre, extension, limpio = _nombre_de_audio(archivo.filename)
     # el pedacito al azar evita que dos audios con el mismo nombre subidos en el mismo segundo se pisen
     destino = config.AUDIOS / (f"subida_{usuario['usuario'].lower()}_{int(time.time())}_{secrets.token_hex(3)}"
                                f"_{limpio}{extension}")
     _guardar_subida(archivo, destino, config.MAX_SUBIDA_MB)
-    id_ = db.crear(usuario["id"], "subida", f"subida:{destino.name}", titulo or Path(nombre).stem, None, None, str(destino))
+    try:
+        lista_marcas = json.loads(marcas) if marcas else None
+    except (ValueError, RecursionError):
+        lista_marcas = None  # unas marcas mal formadas no tienen que impedir la subida del audio
+    return {"id": _crear_subida(usuario, f"subida:{destino.name}", destino, titulo or Path(nombre).stem,
+                                lista_marcas, notas, cliente)}
+
+
+def _nombre_de_audio(archivo: str | None) -> tuple[str, str, str]:
+    """(nombre, extensión, nombre sin caracteres raros para guardarlo en el disco)"""
+    nombre = Path(archivo or "audio").name
+    extension = Path(nombre).suffix.lower()
+    if extension not in procesar.EXTENSIONES:
+        raise HTTPException(400, f"Formato no soportado: {extension or 'sin extensión'}")
+    return nombre, extension, re.sub(r"[^\w.-]", "_", Path(nombre).stem)[:60]
+
+
+def _crear_subida(usuario: dict, origen_id: str, destino: Path, titulo: str, marcas, notas: str | None,
+                  cliente: int | None) -> int:
+    id_ = db.crear(usuario["id"], "subida", origen_id, titulo, None, None, str(destino))
     extras = {}
     if marcas:
-        try:
-            extras["marcas"] = _marcas(json.loads(marcas))
-        except (ValueError, RecursionError):
-            pass  # unas marcas mal formadas no tienen que impedir la subida del audio
+        extras["marcas"] = _marcas(marcas)
     if notas and notas.strip():
         extras["notas"] = notas.strip()[:5000]
     if cliente is not None and db.cliente(cliente, usuario["id"]):
@@ -583,7 +601,101 @@ def subir(usuario: Usuario, archivo: UploadFile = File(...), titulo: str | None 
     if extras:
         db.actualizar(id_, **extras)
     procesar.avisar_trabajo_nuevo()
-    return {"id": id_}
+    return id_
+
+
+# --- Subir de a pedazos ---
+# Por el túnel de Cloudflare un pedido no puede pasar de 100 MB, y una clase larga pesa más. La app manda el audio
+# en pedazos seguidos y al final pide armarlo. Si se corta, pregunta hasta dónde llegó y sigue desde ahí. El id lo
+# elige la app (un UUID): repetir el pedido final con el mismo id no crea la reunión dos veces.
+DIAS_SUBIDA_A_MEDIAS = 7
+_subiendo: set[Path] = set()  # subidas con un pedido en curso, para que dos no escriban el mismo archivo
+
+
+def _parte(subida: uuid.UUID, usuario: dict) -> Path:
+    return config.SUBIDAS / f"{usuario['id']}_{subida}.parte"
+
+
+def _origen_subida(subida: uuid.UUID, usuario: dict) -> str:
+    return f"subida:{usuario['id']}:{subida}"
+
+
+@contextmanager
+def _reservar(parte: Path):
+    if parte in _subiendo:
+        raise HTTPException(409, "Todavía se está recibiendo el pedazo anterior")
+    _subiendo.add(parte)
+    try:
+        yield
+    finally:
+        _subiendo.discard(parte)
+
+
+def _recibido(parte: Path) -> int:
+    return parte.stat().st_size if parte.exists() else 0
+
+
+def _borrar_subidas_viejas() -> None:
+    limite = time.time() - DIAS_SUBIDA_A_MEDIAS * 86400
+    for parte in config.SUBIDAS.glob("*.parte"):
+        try:
+            if parte not in _subiendo and parte.stat().st_mtime < limite:
+                parte.unlink()
+        except OSError:
+            pass  # la borró otro pedido, o Windows la tiene abierta: queda para la próxima
+
+
+@app.get("/api/subidas/{subida}")
+def ver_subida(subida: uuid.UUID, usuario: Usuario):
+    """Hasta dónde llegó una subida. Con `id` si ya terminó y la reunión está creada."""
+    return {"recibido": _recibido(_parte(subida, usuario)), "id": db.id_por_origen(_origen_subida(subida, usuario))}
+
+
+@app.put("/api/subidas/{subida}")
+async def recibir_pedazo(subida: uuid.UUID, desde: int, usuario: Usuario, pedido: Request):
+    """Recibe los bytes que siguen a `desde`, que tiene que ser justo donde quedó la subida."""
+    parte = _parte(subida, usuario)
+    with _reservar(parte):
+        total = _recibido(parte)
+        if desde != total:
+            raise HTTPException(409, f"La subida va por {total}")
+        if total == 0:
+            _borrar_subidas_viejas()
+        with open(parte, "ab") as f:
+            async for trozo in pedido.stream():
+                total += len(trozo)
+                if total > config.MAX_SUBIDA_MB << 20:
+                    raise HTTPException(413, f"El archivo pesa más de {config.MAX_SUBIDA_MB} MB, que es el máximo")
+                f.write(trozo)
+    return {"recibido": total}
+
+
+class FinDeSubida(BaseModel):
+    archivo: str
+    bytes: int
+    titulo: str | None = None
+    marcas: list | None = None
+    notas: str | None = None
+    cliente: int | None = None
+
+
+@app.post("/api/subidas/{subida}/terminar", status_code=201)
+async def terminar_subida(subida: uuid.UUID, fin: FinDeSubida, usuario: Usuario):
+    parte, origen = _parte(subida, usuario), _origen_subida(subida, usuario)
+    with _reservar(parte):
+        if (hecha := db.id_por_origen(origen)) is not None:
+            return {"id": hecha}
+        nombre, extension, limpio = _nombre_de_audio(fin.archivo)
+        destino = config.AUDIOS / f"subida_{usuario['usuario'].lower()}_{subida}_{limpio}{extension}"
+        if not destino.exists():  # existe si el server se cortó justo entre mover el audio y anotar la reunión
+            total = _recibido(parte)
+            if total == 0:
+                raise HTTPException(400, "El archivo llegó vacío")
+            if total != fin.bytes:
+                raise HTTPException(409, f"La subida va por {total}")
+            parte.replace(destino)
+        return {"id": _crear_subida(usuario, origen, destino, fin.titulo or Path(nombre).stem, fin.marcas,
+                                    fin.notas, fin.cliente)}
 
 
 def _marcas(lista) -> list[dict]:

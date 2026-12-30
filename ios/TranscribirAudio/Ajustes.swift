@@ -29,7 +29,8 @@ final class Ajustes {
     var configurado: Bool { !direccion.isEmpty && !token.isEmpty }
 
     init() {
-        direccion = UserDefaults.standard.string(forKey: "direccion") ?? ""
+        // La app trae la dirección del server: reemplaza la de Tailscale que hubiera guardada, sin cerrar la sesión.
+        direccion = Conexion.direccion ?? UserDefaults.standard.string(forKey: "direccion") ?? ""
         usuario = UserDefaults.standard.string(forKey: "usuario") ?? ""
         nombre = UserDefaults.standard.string(forKey: "nombre") ?? ""
         esAdmin = UserDefaults.standard.bool(forKey: "es_admin")
@@ -143,15 +144,13 @@ struct InicioSesionView: View {
 
     private var formulario: some View {
         Form {
-            Section {
-                TextField("https://mi-server.ts.net:8443", text: $direccion)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            } header: {
-                Text("Server")
-            } footer: {
-                Text("La dirección que te da Tailscale para el server del equipo.")
+            if Conexion.direccion == nil {
+                Section("Server") {
+                    TextField("https://mi-server.com", text: $direccion)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
             }
 
             Section("Tu cuenta") {

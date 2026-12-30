@@ -201,16 +201,18 @@ struct ListaView: View {
                        fotos: [(Data, Double?)] = [], esGrabacion: Bool = false) async {
         subiendo = true
         defer { subiendo = false }
+        let subida = UUID().uuidString
         do {
             let api = try API(ajustes: ajustes)
-            let id = try await api.subir(archivo: archivo, titulo: titulo, marcas: marcas, notas: notas)
+            let id = try await api.subir(archivo: archivo, titulo: titulo, marcas: marcas, notas: notas, subida: subida)
             for foto in fotos { try? await api.subirFoto(id, jpeg: foto.0, seg: foto.1) }
             if esGrabacion { try? FileManager.default.removeItem(at: archivo) }
             await cargar()
         } catch {
-            let sinConexion = error is URLError
+            let sinConexion = Conexion.esPasajero(error)
             if esGrabacion || sinConexion,
-               (try? cola.agregar(audio: archivo, titulo: titulo, marcas: marcas, notas: notas, fotos: fotos)) != nil {
+               (try? cola.agregar(audio: archivo, titulo: titulo, marcas: marcas, notas: notas, fotos: fotos,
+                                  id: subida)) != nil {
                 if esGrabacion { try? FileManager.default.removeItem(at: archivo) }
                 self.error = "Sin conexión con el server: la grabación quedó guardada y se manda sola después."
             } else {

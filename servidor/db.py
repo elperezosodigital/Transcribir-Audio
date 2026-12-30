@@ -269,6 +269,11 @@ def existe(origen_id: str) -> bool:
     return _leer().execute("SELECT 1 FROM reuniones WHERE origen_id=?", (origen_id,)).fetchone() is not None
 
 
+def id_por_origen(origen_id: str) -> int | None:
+    fila = _leer().execute("SELECT id FROM reuniones WHERE origen_id=?", (origen_id,)).fetchone()
+    return fila[0] if fila else None
+
+
 def crear(usuario_id: int, origen: str, origen_id: str, titulo: str, grabada_en: str | None,
           duracion_seg: int | None, archivo_audio: str | None, estado: str = "pendiente") -> int:
     ahora = _ahora()

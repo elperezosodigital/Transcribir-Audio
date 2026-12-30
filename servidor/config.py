@@ -73,6 +73,9 @@ DIAS_GUARDAR_AUDIO = int(os.environ.get("DIAS_GUARDAR_AUDIO", "0"))
 FOTOS = DATOS / "fotos"
 FOTOS.mkdir(parents=True, exist_ok=True)
 
+SUBIDAS = DATOS / "subidas"  # audios que están llegando de a pedazos
+SUBIDAS.mkdir(parents=True, exist_ok=True)
+
 # Días sin usar la app después de los que hay que volver a iniciar sesión (usarla renueva el plazo)
 DIAS_SESION = max(1, int(os.environ.get("DIAS_SESION", "90")))
 # Tamaño máximo de un audio o video subido desde la app, en MB (una reunión de 3 horas pesa unos 100 MB).

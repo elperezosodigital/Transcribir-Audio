@@ -14,3 +14,6 @@ xcuserdata/
 
 # lo arma xcodegen a partir de project.yml
 ios/Info.plist
+
+# claves de Cloudflare: el repo es público
+Claves.xcconfig

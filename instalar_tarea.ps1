@@ -19,7 +19,7 @@ $usuario = "$env:USERDOMAIN\$env:USERNAME"
 $accion = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" `
     -Argument "/c `"$carpeta\iniciar.bat`"" -WorkingDirectory $carpeta
 $alPrender = New-ScheduledTaskTrigger -AtStartup
-$alPrender.Delay = "PT30S"  # medio minuto para que arranquen la red y Tailscale
+$alPrender.Delay = "PT30S"  # medio minuto para que arranquen la red
 $alEntrar = New-ScheduledTaskTrigger -AtLogOn -User $usuario
 $ajustes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `

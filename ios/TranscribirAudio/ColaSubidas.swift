@@ -45,9 +45,10 @@ final class ColaSubidas {
         if let datos = try? JSONEncoder().encode(pendientes) { try? datos.write(to: indice, options: .atomic) }
     }
 
+    /// id: el del envío que quedó a medias, para seguirlo desde donde se cortó.
     /// Guarda una grabación para mandarla más tarde (copia el audio y las fotos a la carpeta de la cola).
-    func agregar(audio: URL, titulo: String?, marcas: [Marca], notas: String, fotos: [(Data, Double?)]) throws {
-        let id = UUID().uuidString
+    func agregar(audio: URL, titulo: String?, marcas: [Marca], notas: String, fotos: [(Data, Double?)],
+                 id: String = UUID().uuidString) throws {
         let nombre = "\(id).\(audio.pathExtension.isEmpty ? "m4a" : audio.pathExtension)"
         try FileManager.default.copyItem(at: audio, to: carpeta.appending(path: nombre))
         var guardadas: [FotoPendiente] = []
@@ -72,7 +73,8 @@ final class ColaSubidas {
             do {
                 let audio = carpeta.appending(path: p.archivo)
                 // el nombre del archivo conserva la extensión, que el server usa para reconocer el formato
-                let id = try await api.subir(archivo: audio, titulo: p.titulo, marcas: p.marcas, notas: p.notas)
+                let id = try await api.subir(archivo: audio, titulo: p.titulo, marcas: p.marcas, notas: p.notas,
+                                             subida: p.id)
                 for f in p.fotos {
                     if let datos = try? Data(contentsOf: carpeta.appending(path: f.archivo)) {
                         try? await api.subirFoto(id, jpeg: datos, seg: f.seg)
